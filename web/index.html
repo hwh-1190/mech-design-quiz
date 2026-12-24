@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1e3a8a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>机械设计 · 跨平台刷题助手</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-back" class="icon-btn hidden" title="返回" aria-label="返回">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="brand" id="brand-area">
+          <span class="brand-icon">⚙</span>
+          <div>
+            <div class="brand-title" id="topbar-title">机械设计刷题</div>
+            <div class="brand-sub" id="topbar-sub">跨平台全题库 · Windows / 安卓 / 鸿蒙</div>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-sync-pill" class="sync-pill" title="同步状态">
+          <span class="sync-dot" id="sync-dot"></span>
+          <span id="sync-label">本地</span>
+        </button>
+        <button id="btn-font" class="icon-btn" title="切换字号">A</button>
+        <button id="btn-theme" class="icon-btn" title="切换深浅主题">🌙</button>
+      </div>
+    </header>
+
+    <!-- Desktop Sidebar + Main Content Wrapper -->
+    <div class="layout-body">
+      <aside class="sidebar" id="desktop-sidebar">
+        <nav class="side-nav">
+          <button class="nav-item active" data-tab="home"><span class="nav-ico">📚</span><span>题库首页</span></button>
+          <button class="nav-item" data-tab="wrong"><span class="nav-ico">❌</span><span>错题本</span><span class="nav-badge danger" id="badge-wrong-side">0</span></button>
+          <button class="nav-item" data-tab="favorites"><span class="nav-ico">⭐</span><span>收藏夹</span><span class="nav-badge warn" id="badge-fav-side">0</span></button>
+          <button class="nav-item" data-tab="search"><span class="nav-ico">🔍</span><span>搜题检索</span></button>
+          <button class="nav-item" data-tab="sync"><span class="nav-ico">🔄</span><span>跨平台同步</span></button>
+        </nav>
+        <div class="sidebar-stats" id="sidebar-stats">
+          <div class="mini-stat-row"><span>题库总题量</span><strong id="stat-total-side">0</strong></div>
+          <div class="mini-stat-row"><span>已刷题数</span><strong id="stat-done-side">0</strong></div>
+          <div class="mini-stat-row"><span>综合正确率</span><strong id="stat-acc-side">--%</strong></div>
+        </div>
+        <div class="sidebar-tip">
+          <div class="tip-title">⌨️ 电脑快捷键</div>
+          <div class="tip-keys">
+            <span>A-D / 1-4</span> 选答案<br/>
+            <span>← / →</span> 上/下一题<br/>
+            <span>F</span> 收藏 · <span>E</span> 看解析
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Viewport -->
+      <main class="main-content" id="main-content">
+        <!-- TAB 1: HOME -->
+        <section id="view-home" class="view active">
+          <div class="hero-card">
+            <div class="hero-stats">
+              <div class="stat-box">
+                <div class="stat-num" id="stat-done">0</div>
+                <div class="stat-label">已刷题数</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num accent" id="stat-acc">0%</div>
+                <div class="stat-label">正确率</div>
+              </div>
+              <div class="stat-box" onclick="App.switchTab('wrong')" style="cursor:pointer">
+                <div class="stat-num danger" id="stat-wrong">0</div>
+                <div class="stat-label">错题本</div>
+              </div>
+              <div class="stat-box" onclick="App.switchTab('favorites')" style="cursor:pointer">
+                <div class="stat-num warn" id="stat-fav">0</div>
+                <div class="stat-label">收藏夹</div>
+              </div>
+            </div>
+            <div class="hero-actions">
+              <button class="btn primary" id="btn-continue">▶ 继续刷题</button>
+              <button class="btn secondary" id="btn-random">🎲 随机刷题</button>
+              <button class="btn accent" id="btn-mock">📝 模拟考试(45题)</button>
+              <button class="btn ghost" id="btn-recite-all">📖 背题模式</button>
+            </div>
+          </div>
+
+          <div class="filter-bar">
+            <div class="seg-control">
+              <button class="seg-btn active" data-group="source">按试卷 / 资料刷题</button>
+              <button class="seg-btn" data-group="chapter">按章节知识点刷题</button>
+            </div>
+            <label class="toggle-chip" title="隐藏不同资料间完全相同的重复题目（按试卷刷题时仍保留整卷完整）">
+              <input type="checkbox" id="chk-dedup" checked />
+              <span>跨资料去重</span>
+            </label>
+          </div>
+
+          <div id="bank-grid" class="bank-grid"></div>
+        </section>
+
+        <!-- TAB 2: QUIZ ARENA -->
+        <section id="view-quiz" class="view">
+          <div class="quiz-layout">
+            <div class="quiz-main">
+              <div class="quiz-toolbar">
+                <div class="quiz-progress-info">
+                  <span class="pill" id="quiz-mode-badge">顺序刷题</span>
+                  <span class="quiz-counter" id="quiz-counter">1 / 45</span>
+                  <span class="quiz-timer hidden" id="quiz-timer">⏱ 00:00</span>
+                </div>
+                <div class="quiz-toolbar-right">
+                  <label class="mini-switch">
+                    <input type="checkbox" id="chk-recite-mode" />
+                    <span>背题</span>
+                  </label>
+                  <button class="btn-sm ghost" id="btn-submit-exam" style="display:none">交卷</button>
+                  <button class="btn-sm ghost" id="btn-open-sheet">答题卡</button>
+                </div>
+              </div>
+
+              <div class="progress-bar-wrap">
+                <div class="progress-bar-fill" id="quiz-progress-fill" style="width:0%"></div>
+              </div>
+
+              <!-- Question Card -->
+              <article class="q-card" id="q-card">
+                <div class="q-meta">
+                  <span class="tag source" id="q-source"></span>
+                  <span class="tag chapter" id="q-chapter"></span>
+                  <span class="tag wrong-cnt hidden" id="q-wrong-cnt"></span>
+                </div>
+
+                <div class="q-context hidden" id="q-context"></div>
+                <div class="q-stem" id="q-stem"></div>
+
+                <div class="q-images hidden" id="q-images"></div>
+
+                <div class="q-options" id="q-options"></div>
+
+                <!-- Feedback & Explanation -->
+                <div class="q-explain hidden" id="q-explain">
+                  <div class="explain-header">
+                    <span id="explain-verdict" class="verdict"></span>
+                    <span class="correct-ans">正确答案：<strong id="explain-ans"></strong></span>
+                  </div>
+                  <div class="explain-body" id="explain-body"></div>
+                  <div class="note-box">
+                    <div class="note-header">
+                      <span>📝 我的笔记（支持跨平台同步）</span>
+                      <span class="note-saved hidden" id="note-saved-tip">已保存</span>
+                    </div>
+                    <textarea id="q-note-input" rows="2" placeholder="记录易错点、公式或记忆口诀..."></textarea>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Quiz Action Footer -->
+              <div class="quiz-footer">
+                <button class="btn ghost" id="btn-prev">← 上一题</button>
+                <div class="quiz-mid-actions">
+                  <button class="btn-icon-text" id="btn-fav-toggle" title="收藏题目 (F)">
+                    <span id="fav-star">☆</span><span id="fav-text">收藏</span>
+                  </button>
+                  <button class="btn-icon-text" id="btn-wrong-toggle" title="加入/移出错题本">
+                    <span id="wrong-ico">📕</span><span id="wrong-text">错题本</span>
+                  </button>
+                  <button class="btn-icon-text" id="btn-show-exp" title="显示解析 (E)">
+                    <span>💡</span><span>解析</span>
+                  </button>
+                </div>
+                <button class="btn primary" id="btn-next">下一题 →</button>
+              </div>
+            </div>
+
+            <!-- Desktop Right Answer Sheet -->
+            <aside class="sheet-panel" id="sheet-panel">
+              <div class="sheet-header">
+                <strong>答题卡</strong>
+                <button class="icon-btn mobile-only" id="btn-close-sheet">✕</button>
+              </div>
+              <div class="sheet-legend">
+                <span><i class="dot ok"></i>答对</span>
+                <span><i class="dot err"></i>答错</span>
+                <span><i class="dot cur"></i>当前</span>
+                <span><i class="dot fav"></i>收藏</span>
+              </div>
+              <div class="sheet-grid" id="sheet-grid"></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- TAB 3: WRONG BOOK -->
+        <section id="view-wrong" class="view">
+          <div class="panel-header">
+            <div>
+              <h2>❌ 错题本 <span class="count-pill" id="wrong-count-title">0</span></h2>
+              <p class="muted">答错的题目自动收录，支持跨设备实时合并同步</p>
+            </div>
+            <div class="panel-actions">
+              <button class="btn primary" id="btn-practice-wrong">🔥 刷全部错题</button>
+              <button class="btn ghost" id="btn-practice-wrong-rand">🎲 随机重练</button>
+            </div>
+          </div>
+          <div class="sub-toolbar">
+            <select id="wrong-filter-chapter" class="select-input"><option value="">全部章节</option></select>
+            <select id="wrong-filter-source" class="select-input"><option value="">全部来源</option></select>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chk-auto-remove-wrong" />
+              <span>重做答对后自动移出</span>
+            </label>
+          </div>
+          <div id="wrong-list" class="q-list"></div>
+        </section>
+
+        <!-- TAB 4: FAVORITES -->
+        <section id="view-favorites" class="view">
+          <div class="panel-header">
+            <div>
+              <h2>⭐ 试题收藏夹 <span class="count-pill" id="fav-count-title">0</span></h2>
+              <p class="muted">高频考点、易混题与带笔记的重点题目，跨平台同步不丢失</p>
+            </div>
+            <div class="panel-actions">
+              <button class="btn primary" id="btn-practice-fav">⭐ 刷全部收藏</button>
+              <button class="btn ghost" id="btn-recite-fav">📖 背题复习</button>
+            </div>
+          </div>
+          <div class="sub-toolbar">
+            <select id="fav-filter-chapter" class="select-input"><option value="">全部章节</option></select>
+            <select id="fav-filter-source" class="select-input"><option value="">全部来源</option></select>
+          </div>
+          <div id="fav-list" class="q-list"></div>
+        </section>
+
+        <!-- TAB 5: SEARCH -->
+        <section id="view-search" class="view">
+          <div class="panel-header">
+            <div>
+              <h2>🔍 全题库搜索</h2>
+              <p class="muted">按关键词、零件名称、公式或标准号快速检索题目与解析</p>
+            </div>
+          </div>
+          <div class="search-box-wrap">
+            <input type="search" id="search-input" class="search-input" placeholder="输入关键词，例如：点蚀、7207、渐开线、V带、螺栓、动压..." />
+            <select id="search-chapter" class="select-input"><option value="">全部章节</option></select>
+          </div>
+          <div class="muted" id="search-count" style="margin:8px 0 12px;"></div>
+          <div id="search-list" class="q-list"></div>
+        </section>
+
+        <!-- TAB 6: CROSS-PLATFORM SYNC -->
+        <section id="view-sync" class="view">
+          <div class="panel-header">
+            <div>
+              <h2>🔄 跨平台同步中心</h2>
+              <p class="muted">在 Windows 电脑、安卓、鸿蒙 4 及以下手机间智能合并收藏夹、错题本、笔记与进度（互不覆盖）</p>
+            </div>
+          </div>
+
+          <div class="sync-grid">
+            <!-- Method 1: LAN Real-time Sync -->
+            <div class="sync-card">
+              <div class="sync-card-head">
+                <span class="sync-badge">推荐 · 零配置</span>
+                <h3>📡 方式一：局域网扫码实时同步</h3>
+              </div>
+              <p class="muted">电脑运行 <code>启动刷题软件.bat</code> 后，安卓/鸿蒙手机连接同一 Wi-Fi（或手机开热点给电脑连），扫码打开即可自动双向同步！</p>
+              <div id="lan-qr-area" class="lan-qr-area hidden">
+                <div id="qr-container" class="qr-box"></div>
+                <div class="lan-urls" id="lan-urls"></div>
+              </div>
+              <div class="form-row">
+                <label>局域网同步服务器地址（手机端填写电脑地址，电脑端自动识别）：</label>
+                <div class="input-group">
+                  <input type="url" id="lan-server-url" placeholder="例如 http://192.168.1.100:8765" />
+                  <button class="btn primary" id="btn-lan-sync">立即同步</button>
+                </div>
+              </div>
+              <div class="sync-status-msg" id="lan-sync-msg"></div>
+            </div>
+
+            <!-- Method 2: Sync Code & File -->
+            <div class="sync-card">
+              <div class="sync-card-head">
+                <span class="sync-badge green">离线可用</span>
+                <h3>📋 方式二：跨设备同步口令 / 文件</h3>
+              </div>
+              <p class="muted">无需同一 Wi-Fi 或账号！生成同步口令发到微信/QQ，在另一台设备粘贴点击「智能合并」即可合并两端的收藏夹与错题本。</p>
+              <div class="btn-row">
+                <button class="btn primary" id="btn-gen-code">生成同步口令并复制</button>
+                <button class="btn secondary" id="btn-export-json">导出 JSON 备份</button>
+                <label class="btn ghost file-btn">
+                  导入 JSON 合并
+                  <input type="file" id="file-import-json" accept=".json,application/json" hidden />
+                </label>
+              </div>
+              <textarea id="sync-code-box" rows="3" placeholder="点击上方生成同步口令，或在此粘贴另一台设备的同步口令..."></textarea>
+              <div class="btn-row">
+                <button class="btn accent" id="btn-import-code">✨ 智能合并导入此口令</button>
+              </div>
+              <div class="sync-status-msg" id="code-sync-msg"></div>
+            </div>
+
+            <!-- Method 3: Cloud Sync (GitHub Gist / WebDAV) -->
+            <div class="sync-card">
+              <div class="sync-card-head">
+                <span class="sync-badge purple">随时随地跨网同步</span>
+                <h3>☁️ 方式三：云端同步（GitHub Gist / 坚果云 WebDAV）</h3>
+              </div>
+              <div class="seg-control small" style="margin-bottom:12px">
+                <button class="seg-btn active" data-cloud="gist">GitHub Gist</button>
+                <button class="seg-btn" data-cloud="webdav">WebDAV (坚果云等)</button>
+              </div>
+
+              <div id="cloud-gist-form">
+                <p class="muted small">使用 GitHub Personal Access Token（勾选 <code>gist</code> 权限），在电脑和手机浏览器均可直接跨网同步，首次留空 Gist ID 会自动创建。</p>
+                <div class="form-row">
+                  <label>GitHub Token</label>
+                  <input type="password" id="gist-token" placeholder="ghp_xxxxxxxxxxxx" />
+                </div>
+                <div class="form-row">
+                  <label>Gist ID（另一台设备填入相同 ID 即可互通）</label>
+                  <input type="text" id="gist-id" placeholder="首次同步自动生成" />
+                </div>
+                <label class="toggle-chip" style="align-self:flex-start">
+                  <input type="checkbox" id="chk-gist-auto" checked />
+                  <span>收藏/错题变动时自动云端同步</span>
+                </label>
+                <button class="btn primary" id="btn-gist-sync">☁️ 立即云端合并同步</button>
+              </div>
+
+              <div id="cloud-webdav-form" class="hidden">
+                <p class="muted small">支持坚果云等 WebDAV（需应用密码）。注意：手机直连若遇浏览器跨域限制，建议配合方式一/二或使用 GitHub Gist。</p>
+                <div class="form-row">
+                  <label>WebDAV 文件完整 URL</label>
+                  <input type="url" id="dav-url" placeholder="https://dav.jianguoyun.com/dav/机械设计刷题/sync.json" />
+                </div>
+                <div class="form-row-2">
+                  <div>
+                    <label>账号/邮箱</label>
+                    <input type="text" id="dav-user" placeholder="your@email.com" />
+                  </div>
+                  <div>
+                    <label>应用密码</label>
+                    <input type="password" id="dav-pass" placeholder="WebDAV 应用密码" />
+                  </div>
+                </div>
+                <button class="btn primary" id="btn-dav-sync">☁️ WebDAV 合并同步</button>
+              </div>
+              <div class="sync-status-msg" id="cloud-sync-msg"></div>
+            </div>
+
+            <!-- Mobile Install Guide & Data Management -->
+            <div class="sync-card">
+              <div class="sync-card-head">
+                <span class="sync-badge">手机安装指南</span>
+                <h3>📱 安卓 &amp; 鸿蒙 4 及以下安装为桌面 App</h3>
+              </div>
+              <ol class="guide-list">
+                <li><strong>华为鸿蒙 4 及以下</strong>：用「华为浏览器」或「Edge / Chrome」打开手机扫码地址（或打开离线单文件版）→ 点击底部菜单 <code>≡</code> → <strong>添加到桌面 / 主屏幕</strong>，即可像原生 App 一样全屏离线刷题！</li>
+                <li><strong>安卓手机</strong>：用 Chrome / Edge / 系统浏览器打开 → 右上角菜单 → <strong>安装应用 / 添加到主屏幕</strong>。</li>
+                <li><strong>无电脑随时刷题</strong>：把文件夹里的 <code>机械设计刷题-离线单文件版.html</code> 发到手机直接打开即可离线刷题，配合「方式二同步口令」或「GitHub Gist」同步错题和收藏夹。</li>
+              </ol>
+              <div class="danger-zone">
+                <button class="btn-sm ghost" id="btn-reset-progress">清空刷题记录（保留收藏与错题）</button>
+                <button class="btn-sm danger-outline" id="btn-reset-all">重置全部本地数据</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Tab Bar -->
+    <nav class="bottom-nav" id="bottom-nav">
+      <button class="bnav-item active" data-tab="home"><span class="bnav-ico">📚</span><span>题库</span></button>
+      <button class="bnav-item" data-tab="wrong"><span class="bnav-ico">❌</span><span>错题本</span><i class="bnav-badge hidden" id="badge-wrong-mob">0</i></button>
+      <button class="bnav-item" data-tab="favorites"><span class="bnav-ico">⭐</span><span>收藏夹</span><i class="bnav-badge warn hidden" id="badge-fav-mob">0</i></button>
+      <button class="bnav-item" data-tab="search"><span class="bnav-ico">🔍</span><span>搜题</span></button>
+      <button class="bnav-item" data-tab="sync"><span class="bnav-ico">🔄</span><span>同步</span></button>
+    </nav>
+  </div>
+
+  <!-- Image Lightbox Modal -->
+  <div id="lightbox" class="modal hidden" onclick="this.classList.add('hidden')">
+    <img id="lightbox-img" src="" alt="题目配图放大" />
+    <div class="lightbox-hint">点击任意处关闭 · 双指可缩放</div>
+  </div>
+
+  <!-- Exam Result Modal -->
+  <div id="exam-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>📝 模拟考试成绩单</h3>
+      <div class="exam-score-big" id="exam-score-big">0 分</div>
+      <div class="exam-stats-row" id="exam-stats-row"></div>
+      <p class="muted" id="exam-msg"></p>
+      <div class="btn-row" style="justify-content:center;margin-top:16px">
+        <button class="btn primary" id="btn-review-exam-wrong">查看本次错题</button>
+        <button class="btn ghost" id="btn-close-exam-modal">返回浏览解析</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./qrcode.js"></script>
+  <script src="./questions.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

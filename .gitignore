@@ -1,0 +1,6 @@
+# 本地个人同步数据（不上传到开源仓库）
+data/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
