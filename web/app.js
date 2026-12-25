@@ -229,6 +229,8 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     gistDebounce: null,
     gistInFlight: false,
     pendingCloudSync: false,
+    mutationSeq: 0,
+    isComposingNote: false,
     retryTimer: null,
     questions: [],
     qById: new Map(),
@@ -331,6 +333,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     },
 
     saveState(triggerSync = true) {
+      this.mutationSeq++;
       this.state.updatedAt = Date.now();
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
@@ -732,8 +735,13 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         }
         document.getElementById('explain-ans').textContent = q.answer || '略';
         document.getElementById('explain-body').textContent = q.explanation || '（参考教材《机械设计》对应章节知识点）';
-        document.getElementById('q-note-input').value = this.state.notes[q.id]?.text || '';
-        document.getElementById('note-saved-tip').classList.add('hidden');
+        const noteEl = document.getElementById('q-note-input');
+        const isEditingSameNote = document.activeElement === noteEl && noteEl.dataset.qid === q.id;
+        noteEl.dataset.qid = q.id;
+        if (!isEditingSameNote) {
+          noteEl.value = this.state.notes[q.id]?.text || '';
+          document.getElementById('note-saved-tip').classList.add('hidden');
+        }
         expEl.classList.remove('hidden');
       } else {
         expEl.classList.add('hidden');
@@ -1371,7 +1379,11 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       this.renderAllStats();
       if (this.currentTab === 'home') this.renderHomeBanks();
       if (this.currentTab === 'quiz') {
-        this.renderQuestion();
+        const noteEl = document.getElementById('q-note-input');
+        const editingNote = document.activeElement === noteEl;
+        if (!editingNote) {
+          this.renderQuestion();
+        }
         this.renderSheet();
       }
       if (this.currentTab === 'wrong') this.renderWrongList();
@@ -1643,6 +1655,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
           }
         }
 
+        const mergeSeq = this.mutationSeq;
         const merged = mergeStates(this.state, remoteState);
         const body = JSON.stringify({
           description: '机械设计刷题助手多端同步数据',
@@ -1664,8 +1677,10 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         saveSyncCfg(this.syncCfg);
         this.persistCfgToLocalServerIfAvailable();
 
-        this.state = merged;
-        this.pendingCloudSync = false;
+        // Preserve any local edits (such as typing in "我的笔记") made while PATCH was in flight!
+        const editedDuringSync = this.mutationSeq !== mergeSeq;
+        this.state = editedDuringSync ? mergeStates(merged, this.state) : merged;
+        this.pendingCloudSync = editedDuringSync;
         this.saveState(false);
 
         const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -1692,7 +1707,8 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         }
       } finally {
         this.gistInFlight = false;
-        if (this.pendingCloudSync && navigator.onLine !== false) {
+        const isTypingNote = document.activeElement && document.activeElement.id === 'q-note-input';
+        if (this.pendingCloudSync && navigator.onLine !== false && !isTypingNote) {
           this.pendingCloudSync = false;
           this.scheduleCloudSync(1200);
         }
@@ -1741,7 +1757,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         const merged = mergeStates(this.state, remoteState);
         const putRes = await davReq('PUT', merged);
         if (!putRes.ok) throw new Error(putRes.error || `HTTP ${putRes.status}`);
-        this.state = merged;
+        this.state = mergeStates(merged, this.state);
         this.saveState(false);
         this.setSyncBadge('online', 'WebDAV已同步');
         msgEl.textContent = `✅ WebDAV 同步成功！收藏 ${this.getFavIds().length} 题 · 错题 ${this.getWrongIds().length} 题`;
@@ -1866,7 +1882,9 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
           document.getElementById('explain-verdict').className = 'verdict info';
           document.getElementById('explain-ans').textContent = q.answer || '略';
           document.getElementById('explain-body').textContent = q.explanation || '（参考教材《机械设计》对应章节知识点）';
-          document.getElementById('q-note-input').value = this.state.notes[q.id]?.text || '';
+          const noteEl = document.getElementById('q-note-input');
+          noteEl.dataset.qid = q.id;
+          noteEl.value = this.state.notes[q.id]?.text || '';
           expEl.classList.remove('hidden');
         } else {
           expEl.classList.add('hidden');
@@ -1900,17 +1918,75 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         document.getElementById('sheet-panel').classList.remove('open');
       });
 
-      let noteTimer = null;
-      document.getElementById('q-note-input').addEventListener('input', (e) => {
+      let noteLocalTimer = null;
+      let noteCloudTimer = null;
+      let noteDirty = false;
+      const noteEl = document.getElementById('q-note-input');
+      const saveNoteLocally = (qid, text) => {
+        this.state.notes[qid] = { text, updatedAt: Date.now() };
+        this.saveState(false);
+        noteDirty = true;
+        document.getElementById('note-saved-tip').classList.remove('hidden');
+      };
+      const flushNoteToCloud = () => {
+        clearTimeout(noteLocalTimer);
+        clearTimeout(noteCloudTimer);
+        if (!noteDirty) return;
+        noteDirty = false;
+        // Trigger cloud/LAN sync only after user finishes typing or blurs the textarea
+        if (this.lanBaseUrl && this.lanConnected) {
+          clearTimeout(this.syncDebounce);
+          this.syncDebounce = setTimeout(() => this.syncWithLan(true), 400);
+        }
+        if (this.syncCfg.gistToken && this.syncCfg.gistAuto !== false) {
+          this.pendingCloudSync = true;
+          this.scheduleCloudSync(400);
+        }
+      };
+
+      noteEl.addEventListener('compositionstart', () => {
+        this.isComposingNote = true;
+        clearTimeout(noteCloudTimer);
+      });
+      noteEl.addEventListener('compositionend', (e) => {
+        this.isComposingNote = false;
         const q = this.currentQuestion();
         if (!q) return;
+        const qid = noteEl.dataset.qid || q.id;
+        saveNoteLocally(qid, e.target.value);
+        clearTimeout(noteCloudTimer);
+        noteCloudTimer = setTimeout(() => {
+          if (!this.isComposingNote) flushNoteToCloud();
+        }, 3500);
+      });
+      noteEl.addEventListener('input', (e) => {
+        const q = this.currentQuestion();
+        if (!q) return;
+        const qid = noteEl.dataset.qid || q.id;
         const text = e.target.value;
-        clearTimeout(noteTimer);
-        noteTimer = setTimeout(() => {
-          this.state.notes[q.id] = { text, updatedAt: Date.now() };
-          this.saveState(true);
-          document.getElementById('note-saved-tip').classList.remove('hidden');
-        }, 450);
+        // Cancel any pending cloud sync while actively typing so mid-sentence sync never fires
+        clearTimeout(this.gistDebounce);
+        clearTimeout(noteCloudTimer);
+        clearTimeout(noteLocalTimer);
+        noteLocalTimer = setTimeout(() => {
+          saveNoteLocally(qid, text);
+        }, 250);
+        if (!this.isComposingNote) {
+          noteCloudTimer = setTimeout(() => {
+            if (!this.isComposingNote) {
+              saveNoteLocally(qid, noteEl.value);
+              flushNoteToCloud();
+            }
+          }, 3500);
+        }
+      });
+      noteEl.addEventListener('blur', () => {
+        const q = this.currentQuestion();
+        const qid = noteEl.dataset.qid || (q && q.id);
+        if (qid && noteEl.value !== (this.state.notes[qid]?.text || '')) {
+          saveNoteLocally(qid, noteEl.value);
+        }
+        flushNoteToCloud();
       });
 
       // Wrong & Favorites
