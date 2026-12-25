@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#1e3a8a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>机械设计 · 跨平台刷题助手</title>
+  <title>机械设计 · 在线刷题助手</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="stylesheet" href="./styles.css" />
@@ -23,7 +23,7 @@
           <span class="brand-icon">⚙</span>
           <div>
             <div class="brand-title" id="topbar-title">机械设计刷题</div>
-            <div class="brand-sub" id="topbar-sub">跨平台全题库 · Windows / 安卓 / 鸿蒙</div>
+            <div class="brand-sub" id="topbar-sub">全题库在线练习 · 多端同步 · 离线可用</div>
           </div>
         </div>
       </div>
@@ -45,7 +45,8 @@
           <button class="nav-item" data-tab="wrong"><span class="nav-ico">❌</span><span>错题本</span><span class="nav-badge danger" id="badge-wrong-side">0</span></button>
           <button class="nav-item" data-tab="favorites"><span class="nav-ico">⭐</span><span>收藏夹</span><span class="nav-badge warn" id="badge-fav-side">0</span></button>
           <button class="nav-item" data-tab="search"><span class="nav-ico">🔍</span><span>搜题检索</span></button>
-          <button class="nav-item" data-tab="sync"><span class="nav-ico">🔄</span><span>跨平台同步</span></button>
+          <button class="nav-item" data-tab="import"><span class="nav-ico">➕</span><span>题目导入</span></button>
+          <button class="nav-item" data-tab="sync"><span class="nav-ico">🔄</span><span>多端同步</span></button>
         </nav>
         <div class="sidebar-stats" id="sidebar-stats">
           <div class="mini-stat-row"><span>题库总题量</span><strong id="stat-total-side">0</strong></div>
@@ -53,7 +54,7 @@
           <div class="mini-stat-row"><span>综合正确率</span><strong id="stat-acc-side">--%</strong></div>
         </div>
         <div class="sidebar-tip">
-          <div class="tip-title">⌨️ 电脑快捷键</div>
+          <div class="tip-title">⌨️ 键盘快捷键</div>
           <div class="tip-keys">
             <span>A-D / 1-4</span> 选答案<br/>
             <span>← / →</span> 上/下一题<br/>
@@ -90,6 +91,10 @@
               <button class="btn secondary" id="btn-random">🎲 随机刷题</button>
               <button class="btn accent" id="btn-mock">📝 模拟考试(45题)</button>
               <button class="btn ghost" id="btn-recite-all">📖 背题模式</button>
+            </div>
+            <div class="hero-sub-actions">
+              <button class="btn-sm ghost" onclick="App.switchTab('search')">🔍 全题库搜题</button>
+              <button class="btn-sm ghost" onclick="App.switchTab('import')">➕ 导入新题目 / AI 提题指南</button>
             </div>
           </div>
 
@@ -137,9 +142,9 @@
                   <span class="tag source" id="q-source"></span>
                   <span class="tag chapter" id="q-chapter"></span>
                   <span class="tag wrong-cnt hidden" id="q-wrong-cnt"></span>
+                  <button class="btn-xs ghost hidden" id="btn-redo-q" title="重新作答本题">🔄 重做本题</button>
                 </div>
 
-                <div class="q-context hidden" id="q-context"></div>
                 <div class="q-stem" id="q-stem"></div>
 
                 <div class="q-images hidden" id="q-images"></div>
@@ -155,7 +160,7 @@
                   <div class="explain-body" id="explain-body"></div>
                   <div class="note-box">
                     <div class="note-header">
-                      <span>📝 我的笔记（支持跨平台同步）</span>
+                      <span>📝 我的笔记（支持多端同步）</span>
                       <span class="note-saved hidden" id="note-saved-tip">已保存</span>
                     </div>
                     <textarea id="q-note-input" rows="2" placeholder="记录易错点、公式或记忆口诀..."></textarea>
@@ -176,12 +181,15 @@
                   <button class="btn-icon-text" id="btn-show-exp" title="显示解析 (E)">
                     <span>💡</span><span>解析</span>
                   </button>
+                  <button class="btn-icon-text" id="btn-report-issue" title="提交题目纠错到 GitHub Issue">
+                    <span>🛠</span><span>纠错</span>
+                  </button>
                 </div>
                 <button class="btn primary" id="btn-next">下一题 →</button>
               </div>
             </div>
 
-            <!-- Desktop Right Answer Sheet -->
+            <!-- Right / Bottom Answer Sheet -->
             <aside class="sheet-panel" id="sheet-panel">
               <div class="sheet-header">
                 <strong>答题卡</strong>
@@ -203,7 +211,7 @@
           <div class="panel-header">
             <div>
               <h2>❌ 错题本 <span class="count-pill" id="wrong-count-title">0</span></h2>
-              <p class="muted">答错的题目自动收录，支持跨设备实时合并同步</p>
+              <p class="muted">答错的题目自动收录，支持多设备实时合并同步</p>
             </div>
             <div class="panel-actions">
               <button class="btn primary" id="btn-practice-wrong">🔥 刷全部错题</button>
@@ -226,7 +234,7 @@
           <div class="panel-header">
             <div>
               <h2>⭐ 试题收藏夹 <span class="count-pill" id="fav-count-title">0</span></h2>
-              <p class="muted">高频考点、易混题与带笔记的重点题目，跨平台同步不丢失</p>
+              <p class="muted">高频考点、易混题与带笔记的重点题目，多端同步不丢失</p>
             </div>
             <div class="panel-actions">
               <button class="btn primary" id="btn-practice-fav">⭐ 刷全部收藏</button>
@@ -256,89 +264,158 @@
           <div id="search-list" class="q-list"></div>
         </section>
 
-        <!-- TAB 6: CROSS-PLATFORM SYNC -->
-        <section id="view-sync" class="view">
+        <!-- TAB 6: QUESTION IMPORT -->
+        <section id="view-import" class="view">
           <div class="panel-header">
             <div>
-              <h2>🔄 跨平台同步中心</h2>
-              <p class="muted">在 Windows 电脑、安卓、鸿蒙 4 及以下手机间智能合并收藏夹、错题本、笔记与进度（互不覆盖）</p>
+              <h2>➕ 题目导入与贡献 <span class="count-pill" id="custom-count-title">已导入 0 题</span></h2>
+              <p class="muted">支持网页端直接录入 / 批量 JSON 导入（自动随云端多端同步），也支持复制 AI Agent 提示词自动核查打包并上传到 GitHub 仓库</p>
             </div>
           </div>
 
           <div class="sync-grid">
-            <!-- Method 1: LAN Real-time Sync -->
+            <!-- Card 1: Visual Single Question Entry -->
             <div class="sync-card">
               <div class="sync-card-head">
-                <span class="sync-badge">推荐 · 零配置</span>
-                <h3>📡 方式一：局域网扫码实时同步</h3>
+                <span class="sync-badge">即时生效 · 云端同步</span>
+                <h3>✍️ 单题可视化录入</h3>
               </div>
-              <p class="muted">电脑运行 <code>启动刷题软件.bat</code> 后，安卓/鸿蒙手机连接同一 Wi-Fi（或手机开热点给电脑连），扫码打开即可自动双向同步！</p>
-              <div id="lan-qr-area" class="lan-qr-area hidden">
-                <div id="qr-container" class="qr-box"></div>
-                <div class="lan-urls" id="lan-urls"></div>
-              </div>
-              <div class="form-row">
-                <label>局域网同步服务器地址（手机端填写电脑地址，电脑端自动识别）：</label>
-                <div class="input-group">
-                  <input type="url" id="lan-server-url" placeholder="例如 http://192.168.1.100:8765" />
-                  <button class="btn primary" id="btn-lan-sync">立即同步</button>
+              <div class="form-row-2">
+                <div>
+                  <label>试卷 / 来源名称</label>
+                  <input type="text" id="imp-source" value="自定义导入题库" placeholder="例如：2025期末回忆卷" />
+                </div>
+                <div>
+                  <label>所属章节</label>
+                  <select id="imp-chapter" class="select-input"></select>
                 </div>
               </div>
-              <div class="sync-status-msg" id="lan-sync-msg"></div>
+              <div class="form-row">
+                <label>题干（背景条件与问题请合并写在一起）</label>
+                <textarea id="imp-stem" rows="3" placeholder="输入完整题干..."></textarea>
+              </div>
+              <div class="form-row-2">
+                <div><label>选项 A</label><input type="text" id="imp-opt-a" placeholder="选项 A 内容" /></div>
+                <div><label>选项 B</label><input type="text" id="imp-opt-b" placeholder="选项 B 内容" /></div>
+                <div><label>选项 C（可选）</label><input type="text" id="imp-opt-c" placeholder="选项 C 内容" /></div>
+                <div><label>选项 D（可选）</label><input type="text" id="imp-opt-d" placeholder="选项 D 内容" /></div>
+              </div>
+              <div class="form-row-2">
+                <div>
+                  <label>正确答案</label>
+                  <select id="imp-answer" class="select-input">
+                    <option value="A">A</option>
+                    <option value="B">B</option>
+                    <option value="C">C</option>
+                    <option value="D">D</option>
+                  </select>
+                </div>
+                <div>
+                  <label>配图（可选，自动压缩）</label>
+                  <input type="file" id="imp-image" accept="image/*" />
+                </div>
+              </div>
+              <div class="form-row">
+                <label>题目解析（可选）</label>
+                <textarea id="imp-explain" rows="2" placeholder="写出公式、依据或解题要点..."></textarea>
+              </div>
+              <div class="btn-row">
+                <button class="btn primary" id="btn-add-single-q">➕ 添加到题库</button>
+              </div>
+              <div class="sync-status-msg" id="imp-single-msg"></div>
             </div>
 
-            <!-- Method 2: Sync Code & File -->
+            <!-- Card 2: Batch JSON Import & Export -->
             <div class="sync-card">
               <div class="sync-card-head">
-                <span class="sync-badge green">离线可用</span>
-                <h3>📋 方式二：跨设备同步口令 / 文件</h3>
+                <span class="sync-badge green">批量导入 / 导出</span>
+                <h3>📦 批量 JSON 导入与管理</h3>
               </div>
-              <p class="muted">无需同一 Wi-Fi 或账号！生成同步口令发到微信/QQ，在另一台设备粘贴点击「智能合并」即可合并两端的收藏夹与错题本。</p>
+              <p class="muted small">支持粘贴标准题目 JSON 数组或上传 <code>.json</code> 文件，自动校验格式并去重合并，导入后立即可刷并随云端同步。</p>
+              <textarea id="imp-json-box" rows="6" placeholder='[{"source":"新卷名称","chapter":"齿轮传动","stem":"题干内容...","options":{"A":"...","B":"...","C":"...","D":"..."},"answer":"B","explanation":"解析..."}]'></textarea>
               <div class="btn-row">
-                <button class="btn primary" id="btn-gen-code">生成同步口令并复制</button>
-                <button class="btn secondary" id="btn-export-json">导出 JSON 备份</button>
+                <button class="btn primary" id="btn-import-json-q">📥 校验并导入 JSON</button>
                 <label class="btn ghost file-btn">
-                  导入 JSON 合并
-                  <input type="file" id="file-import-json" accept=".json,application/json" hidden />
+                  选择 .json 文件
+                  <input type="file" id="file-import-qjson" accept=".json,application/json" hidden />
                 </label>
+                <button class="btn secondary" id="btn-export-custom-q">📤 导出自定义题目</button>
               </div>
-              <textarea id="sync-code-box" rows="3" placeholder="点击上方生成同步口令，或在此粘贴另一台设备的同步口令..."></textarea>
-              <div class="btn-row">
-                <button class="btn accent" id="btn-import-code">✨ 智能合并导入此口令</button>
-              </div>
-              <div class="sync-status-msg" id="code-sync-msg"></div>
+              <div class="sync-status-msg" id="imp-batch-msg"></div>
+              <div id="custom-q-list" class="custom-q-mini-list"></div>
             </div>
 
-            <!-- Method 3: Cloud Sync (GitHub Gist / WebDAV) -->
+            <!-- Card 3: AI Agent Automated Import Prompts -->
+            <div class="sync-card sync-card-wide">
+              <div class="sync-card-head">
+                <span class="sync-badge purple">开源协作 · AI 自动化流水线</span>
+                <h3>🤖 面向主流 AI Agent 的「题目核查・打包・上传仓库」提示词</h3>
+              </div>
+              <p class="muted small">
+                若要将整份 PDF / Word / 扫描图试卷正式合入开源仓库并自动部署上线，可直接将下方提示词发给对应 AI Agent，或查阅仓库文档
+                <a href="https://github.com/hwh-1190/mech-design-quiz/blob/main/docs/AI_AGENT_IMPORT_GUIDE.md" target="_blank" rel="noopener">docs/AI_AGENT_IMPORT_GUIDE.md</a>。
+              </p>
+              <div class="seg-control small" id="agent-prompt-tabs" style="margin-bottom:8px;flex-wrap:wrap">
+                <button class="seg-btn active" data-agent="antigravity">Antigravity</button>
+                <button class="seg-btn" data-agent="codex">Codex</button>
+                <button class="seg-btn" data-agent="claude">Claude Code</button>
+                <button class="seg-btn" data-agent="deepseek">DeepSeek Harness</button>
+              </div>
+              <textarea id="agent-prompt-preview" rows="8" readonly></textarea>
+              <div class="btn-row">
+                <button class="btn primary" id="btn-copy-agent-prompt">📋 一键复制当前 Agent 提示词</button>
+                <a class="btn ghost" href="https://github.com/hwh-1190/mech-design-quiz/blob/main/docs/AI_AGENT_IMPORT_GUIDE.md" target="_blank" rel="noopener">📄 打开仓库完整指南</a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 7: MULTI-DEVICE SYNC -->
+        <section id="view-sync" class="view">
+          <div class="panel-header">
+            <div>
+              <h2>🔄 多端同步中心</h2>
+              <p class="muted">在电脑与手机间智能合并收藏夹、错题本、答题卡状态、笔记与导入题目（互不覆盖）</p>
+            </div>
+          </div>
+
+          <div class="sync-grid">
+            <!-- Card 1: Cloud Sync (GitHub Gist / WebDAV) - Primary for Web -->
             <div class="sync-card">
               <div class="sync-card-head">
-                <span class="sync-badge purple">随时随地跨网同步</span>
-                <h3>☁️ 方式三：云端同步（GitHub Gist / 坚果云 WebDAV）</h3>
+                <span class="sync-badge purple">推荐 · 换网自动重连</span>
+                <h3>☁️ 方式一：云端自动同步（GitHub Gist / WebDAV）</h3>
               </div>
-              <div class="seg-control small" style="margin-bottom:12px">
+              <div class="seg-control small" style="margin-bottom:10px">
                 <button class="seg-btn active" data-cloud="gist">GitHub Gist</button>
                 <button class="seg-btn" data-cloud="webdav">WebDAV (坚果云等)</button>
               </div>
 
               <div id="cloud-gist-form">
-                <p class="muted small">使用 GitHub Personal Access Token（勾选 <code>gist</code> 权限），在电脑和手机浏览器均可直接跨网同步，首次留空 Gist ID 会自动创建。</p>
+                <p class="muted small">
+                  凭据会通过 <strong>localStorage + IndexedDB 双重持久化</strong> 保存于本机浏览器。只要始终使用固定在线网址访问，<strong>切换 Wi-Fi / 4G / 5G 或重启浏览器均无需重新输入</strong>，联网后会自动合并同步。
+                  <br/>（Token 勾选 <code>gist</code> 即可同步；同时勾选 <code>public_repo</code> 还可一键免跳转自动提纠错 Issue）
+                </p>
                 <div class="form-row">
                   <label>GitHub Token</label>
-                  <input type="password" id="gist-token" placeholder="ghp_xxxxxxxxxxxx" />
+                  <input type="password" id="gist-token" placeholder="ghp_xxxxxxxxxxxx" autocomplete="off" />
                 </div>
                 <div class="form-row">
-                  <label>Gist ID（另一台设备填入相同 ID 即可互通）</label>
-                  <input type="text" id="gist-id" placeholder="首次同步自动生成" />
+                  <label>Gist ID（留空会自动搜索或新建，另一台设备填同 ID 或同 Token 即可自动关联）</label>
+                  <input type="text" id="gist-id" placeholder="留空自动关联已有同步 Gist" />
                 </div>
                 <label class="toggle-chip" style="align-self:flex-start">
                   <input type="checkbox" id="chk-gist-auto" checked />
-                  <span>收藏/错题变动时自动云端同步</span>
+                  <span>答题/收藏/换网时自动云端合并同步</span>
                 </label>
-                <button class="btn primary" id="btn-gist-sync">☁️ 立即云端合并同步</button>
+                <div class="btn-row">
+                  <button class="btn primary" id="btn-gist-sync">☁️ 立即云端合并同步</button>
+                  <button class="btn ghost" id="btn-copy-cfg-link" title="生成携带当前 Gist 配置的专属书签链接，防止部分浏览器清理缓存">🔗 复制防丢失配置链接</button>
+                </div>
               </div>
 
               <div id="cloud-webdav-form" class="hidden">
-                <p class="muted small">支持坚果云等 WebDAV（需应用密码）。注意：手机直连若遇浏览器跨域限制，建议配合方式一/二或使用 GitHub Gist。</p>
+                <p class="muted small">支持坚果云等 WebDAV（需应用密码）。若在纯网页端直连遇浏览器跨域限制，建议使用 GitHub Gist 或口令同步。</p>
                 <div class="form-row">
                   <label>WebDAV 文件完整 URL</label>
                   <input type="url" id="dav-url" placeholder="https://dav.jianguoyun.com/dav/机械设计刷题/sync.json" />
@@ -358,19 +435,62 @@
               <div class="sync-status-msg" id="cloud-sync-msg"></div>
             </div>
 
-            <!-- Mobile Install Guide & Data Management -->
+            <!-- Card 2: Sync Code & File -->
             <div class="sync-card">
               <div class="sync-card-head">
-                <span class="sync-badge">手机安装指南</span>
-                <h3>📱 安卓 &amp; 鸿蒙 4 及以下安装为桌面 App</h3>
+                <span class="sync-badge green">免账号 · 离线可用</span>
+                <h3>📋 方式二：同步口令 / JSON 文件备份</h3>
+              </div>
+              <p class="muted small">无需账号或网络！生成同步口令发给另一台设备，粘贴点击「智能合并」即可合并两端的答题记录、收藏夹、错题本与导入题目。</p>
+              <div class="btn-row">
+                <button class="btn primary" id="btn-gen-code">生成同步口令并复制</button>
+                <button class="btn secondary" id="btn-export-json">导出 JSON 备份</button>
+                <label class="btn ghost file-btn">
+                  导入 JSON 合并
+                  <input type="file" id="file-import-json" accept=".json,application/json" hidden />
+                </label>
+              </div>
+              <textarea id="sync-code-box" rows="3" placeholder="点击上方生成同步口令，或在此粘贴另一台设备的同步口令..."></textarea>
+              <div class="btn-row">
+                <button class="btn accent" id="btn-import-code">✨ 智能合并导入此口令</button>
+              </div>
+              <div class="sync-status-msg" id="code-sync-msg"></div>
+            </div>
+
+            <!-- Card 3: QR Share & LAN Sync -->
+            <div class="sync-card">
+              <div class="sync-card-head">
+                <span class="sync-badge">扫码直达 · 局域网支持</span>
+                <h3>📡 方式三：扫码打开 / 本地局域网同步</h3>
+              </div>
+              <div id="lan-qr-area" class="lan-qr-area hidden">
+                <div id="qr-container" class="qr-box"></div>
+                <div class="lan-urls" id="lan-urls"></div>
+              </div>
+              <p class="muted small">若在本地运行了自带同步服务端 <code>server.py</code>，同一局域网设备可直接填写本地服务地址实现零账号实时同步。</p>
+              <div class="form-row">
+                <label>本地局域网同步服务地址（可选）</label>
+                <div class="input-group">
+                  <input type="url" id="lan-server-url" placeholder="例如 http://192.168.1.100:8765" />
+                  <button class="btn secondary" id="btn-lan-sync">局域网同步</button>
+                </div>
+              </div>
+              <div class="sync-status-msg" id="lan-sync-msg"></div>
+            </div>
+
+            <!-- Card 4: PWA Install & Data Management -->
+            <div class="sync-card">
+              <div class="sync-card-head">
+                <span class="sync-badge">离线安装与数据管理</span>
+                <h3>📱 添加到主屏幕（PWA 离线应用）</h3>
               </div>
               <ol class="guide-list">
-                <li><strong>华为鸿蒙 4 及以下</strong>：用「华为浏览器」或「Edge / Chrome」打开手机扫码地址（或打开离线单文件版）→ 点击底部菜单 <code>≡</code> → <strong>添加到桌面 / 主屏幕</strong>，即可像原生 App 一样全屏离线刷题！</li>
-                <li><strong>安卓手机</strong>：用 Chrome / Edge / 系统浏览器打开 → 右上角菜单 → <strong>安装应用 / 添加到主屏幕</strong>。</li>
-                <li><strong>无电脑随时刷题</strong>：把文件夹里的 <code>机械设计刷题-离线单文件版.html</code> 发到手机直接打开即可离线刷题，配合「方式二同步口令」或「GitHub Gist」同步错题和收藏夹。</li>
+                <li><strong>手机浏览器</strong>：打开在线网址后，点击浏览器菜单 → <strong>「添加到主屏幕 / 添加到桌面」</strong>，即可全屏运行并自动离线缓存全题库与配图。</li>
+                <li><strong>电脑浏览器</strong>：点击地址栏右侧的 <strong>「安装应用」</strong> 图标，即可以独立桌面窗口运行。</li>
+                <li><strong>换网免重登提示</strong>：建议收藏固定在线网址或安装为桌面快捷方式，避免使用会随 Wi-Fi 变化的局域网 IP 地址，这样 Token 和 Gist ID 换网后会自动保留并后台重连同步。</li>
               </ol>
               <div class="danger-zone">
-                <button class="btn-sm ghost" id="btn-reset-progress">清空刷题记录（保留收藏与错题）</button>
+                <button class="btn-sm ghost" id="btn-reset-progress">清空答题记录（保留收藏与错题）</button>
                 <button class="btn-sm danger-outline" id="btn-reset-all">重置全部本地数据</button>
               </div>
             </div>
@@ -384,7 +504,7 @@
       <button class="bnav-item active" data-tab="home"><span class="bnav-ico">📚</span><span>题库</span></button>
       <button class="bnav-item" data-tab="wrong"><span class="bnav-ico">❌</span><span>错题本</span><i class="bnav-badge hidden" id="badge-wrong-mob">0</i></button>
       <button class="bnav-item" data-tab="favorites"><span class="bnav-ico">⭐</span><span>收藏夹</span><i class="bnav-badge warn hidden" id="badge-fav-mob">0</i></button>
-      <button class="bnav-item" data-tab="search"><span class="bnav-ico">🔍</span><span>搜题</span></button>
+      <button class="bnav-item" data-tab="import"><span class="bnav-ico">➕</span><span>导入</span></button>
       <button class="bnav-item" data-tab="sync"><span class="bnav-ico">🔄</span><span>同步</span></button>
     </nav>
   </div>
@@ -405,6 +525,48 @@
       <div class="btn-row" style="justify-content:center;margin-top:16px">
         <button class="btn primary" id="btn-review-exam-wrong">查看本次错题</button>
         <button class="btn ghost" id="btn-close-exam-modal">返回浏览解析</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Question Error Report (GitHub Issue) Modal -->
+  <div id="issue-modal" class="modal hidden">
+    <div class="modal-card modal-left">
+      <div class="modal-head-row">
+        <h3>🛠 题目纠错反馈</h3>
+        <button class="icon-btn" id="btn-close-issue-modal">✕</button>
+      </div>
+      <div class="issue-q-preview" id="issue-q-preview"></div>
+      <div class="form-row-2" style="margin-top:10px">
+        <div>
+          <label>问题类型</label>
+          <select id="issue-type" class="select-input">
+            <option value="答案有误">答案有误</option>
+            <option value="题干或选项有误">题干或选项有误</option>
+            <option value="解析有误">解析有误</option>
+            <option value="配图缺失或不清晰">配图缺失或不清晰</option>
+            <option value="其他问题">其他问题</option>
+          </select>
+        </div>
+        <div>
+          <label>建议正确答案（可选）</label>
+          <select id="issue-suggest-ans" class="select-input">
+            <option value="">不修改 / 不确定</option>
+            <option value="A">A</option>
+            <option value="B">B</option>
+            <option value="C">C</option>
+            <option value="D">D</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row" style="margin-top:10px">
+        <label>问题描述与纠错原因（必填）</label>
+        <textarea id="issue-reason" rows="4" placeholder="请详细写清出错之处、正确结论及教材/公式依据..."></textarea>
+      </div>
+      <div class="sync-status-msg" id="issue-status-msg" style="margin-top:8px"></div>
+      <div class="btn-row" style="justify-content:flex-end;margin-top:14px">
+        <button class="btn ghost" id="btn-cancel-issue">取消</button>
+        <button class="btn primary" id="btn-submit-issue">🚀 提交到 GitHub Issue</button>
       </div>
     </div>
   </div>

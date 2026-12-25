@@ -1,7 +1,7 @@
 {
   "name": "机械设计刷题助手",
   "short_name": "机械设计刷题",
-  "description": "《机械设计》跨平台刷题软件，支持 Windows、安卓、鸿蒙4及以下，自带跨平台收藏夹与错题本同步。",
+  "description": "《机械设计》在线刷题与复习助手，多端浏览器通用、支持 PWA 离线缓存及跨设备收藏夹、错题本与答题进度同步。",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

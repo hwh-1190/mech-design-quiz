@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
-机械设计跨平台刷题软件 - 本地与局域网同步服务器
-支持 Windows 电脑端 + 安卓 / 鸿蒙4及以下手机端通过局域网实时同步收藏夹、错题本与刷题进度。
+机械设计刷题助手 - 本地与局域网同步服务器
+支持电脑与手机等局域网设备实时同步收藏夹、错题本、答题卡进度、笔记与导入题目。
 零第三方依赖，仅使用 Python 标准库。
 """
 
 import http.server
 import json
-import mimetypes
 import os
 import socket
 import socketserver
@@ -22,14 +21,13 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 DATA_DIR = BASE_DIR / "data"
 SYNC_FILE = DATA_DIR / "sync_state.json"
+CFG_FILE = DATA_DIR / "sync_cfg.json"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def get_lan_ips():
-    """Return usable IPv4 LAN addresses sorted by preference."""
     ips = []
-    # Primary outbound IP trick (doesn't send packets)
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.settimeout(0.5)
@@ -40,7 +38,6 @@ def get_lan_ips():
             ips.append(ip)
     except Exception:
         pass
-    # Fallback hostname lookup
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
@@ -48,7 +45,7 @@ def get_lan_ips():
                 ips.append(ip)
     except Exception:
         pass
-    # Prefer 192.168.x.x / 10.x.x.x / 172.16-31.x.x over virtual adapters
+
     def score(ip):
         if ip.startswith("192.168."):
             return 0
@@ -57,45 +54,54 @@ def get_lan_ips():
         if ip.startswith("172."):
             return 2
         return 3
+
     ips.sort(key=score)
     return ips
 
 
 def empty_state():
     return {
-        "version": 1,
+        "version": 2,
         "updatedAt": 0,
-        "favorites": {},   # qid -> { active: bool, updatedAt: int }
-        "wrongBook": {},   # qid -> { active: bool, count: int, lastWrong: int, updatedAt: int }
-        "answered": {},    # qid -> { choice: str, correct: bool, updatedAt: int }
-        "notes": {},       # qid -> { text: str, updatedAt: int }
-        "examHistory": [], # [{ id, title, score, total, date, duration }]
+        "favorites": {},
+        "wrongBook": {},
+        "answered": {},
+        "notes": {},
+        "customQuestions": {},
+        "examHistory": [],
         "settings": {},
     }
 
 
-def load_state():
-    if SYNC_FILE.exists():
+def load_json_file(path, default_fn):
+    if path.exists():
         try:
-            with open(SYNC_FILE, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                base = empty_state()
+                base = default_fn()
                 base.update(data)
                 return base
         except Exception:
             pass
-    return empty_state()
+    return default_fn()
+
+
+def save_json_file(path, obj):
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def load_state():
+    return load_json_file(SYNC_FILE, empty_state)
 
 
 def save_state(state):
-    tmp = SYNC_FILE.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, SYNC_FILE)
+    save_json_file(SYNC_FILE, state)
 
 
 def merge_states(server_st, client_st):
-    """Conflict-free per-item latest-timestamp merge."""
     merged = empty_state()
 
     def merge_map(key):
@@ -112,24 +118,18 @@ def merge_states(server_st, client_st):
             else:
                 st = sv.get("updatedAt", 0)
                 ct = cv.get("updatedAt", 0)
-                if ct >= st:
-                    item = dict(cv)
-                    if key == "wrongBook":
-                        item["count"] = max(sv.get("count", 0), cv.get("count", 0))
-                    out[qid] = item
-                else:
-                    item = dict(sv)
-                    if key == "wrongBook":
-                        item["count"] = max(sv.get("count", 0), cv.get("count", 0))
-                    out[qid] = item
+                item = dict(cv if ct >= st else sv)
+                if key == "wrongBook":
+                    item["count"] = max(sv.get("count", 0), cv.get("count", 0))
+                out[qid] = item
         return out
 
     merged["favorites"] = merge_map("favorites")
     merged["wrongBook"] = merge_map("wrongBook")
     merged["answered"] = merge_map("answered")
     merged["notes"] = merge_map("notes")
+    merged["customQuestions"] = merge_map("customQuestions")
 
-    # Merge exam history by id
     hist_map = {}
     for h in (server_st.get("examHistory") or []) + (client_st.get("examHistory") or []):
         hid = h.get("id") or f"{h.get('date', 0)}_{h.get('score', 0)}"
@@ -138,7 +138,6 @@ def merge_states(server_st, client_st):
         hist_map.values(), key=lambda x: x.get("date", 0), reverse=True
     )[:50]
 
-    # Merge settings (latest client wins for non-empty keys)
     s_set = dict(server_st.get("settings") or {})
     s_set.update(client_st.get("settings") or {})
     merged["settings"] = s_set
@@ -193,6 +192,9 @@ class QuizRequestHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/sync":
             self.send_json({"ok": True, "state": load_state()})
             return
+        if parsed.path == "/api/cfg":
+            self.send_json({"ok": True, "cfg": load_json_file(CFG_FILE, dict)})
+            return
         return super().do_GET()
 
     def do_POST(self):
@@ -209,8 +211,18 @@ class QuizRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"ok": False, "error": str(e)}, code=400)
             return
 
+        if parsed.path == "/api/cfg":
+            try:
+                payload = self.read_json_body()
+                cfg = load_json_file(CFG_FILE, dict)
+                cfg.update(payload.get("cfg", payload) or {})
+                save_json_file(CFG_FILE, cfg)
+                self.send_json({"ok": True, "cfg": cfg})
+            except Exception as e:
+                self.send_json({"ok": False, "error": str(e)}, code=400)
+            return
+
         if parsed.path == "/api/webdav-proxy":
-            # Proxy WebDAV requests to avoid browser CORS restrictions (e.g. 坚果云)
             try:
                 payload = self.read_json_body()
                 url = payload["url"]
@@ -242,7 +254,6 @@ class QuizRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json({"ok": False, "error": "Not found"}, code=404)
 
     def log_message(self, format, *args):
-        # Quiet clean logging
         pass
 
 
@@ -256,7 +267,6 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1].isdigit():
         port = int(sys.argv[1])
 
-    # Auto-pick free port if default is busy
     for p in range(port, port + 20):
         try:
             httpd = ThreadingHTTPServer(("0.0.0.0", p), QuizRequestHandler)
@@ -270,12 +280,12 @@ def main():
 
     ips = get_lan_ips()
     print("=" * 56)
-    print("  机械设计跨平台刷题软件 - 本地同步服务已启动")
+    print("  机械设计刷题助手 - 本地同步服务已启动")
     print("=" * 56)
-    print(f"  电脑访问地址:  http://127.0.0.1:{port}")
+    print(f"  本机访问地址:  http://127.0.0.1:{port}")
     for ip in ips:
-        print(f"  手机扫码/访问: http://{ip}:{port}")
-    print("  (手机与电脑连在同一 Wi-Fi 或手机热点下即可实时同步)")
+        print(f"  局域网访问:    http://{ip}:{port}")
+    print("  (同一局域网下的设备均可扫码打开并实时同步)")
     print("  按 Ctrl+C 可退出服务")
     print("=" * 56)
     sys.stdout.flush()

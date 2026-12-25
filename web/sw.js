@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mech-design-quiz-v2';
+const CACHE_NAME = 'mech-design-quiz-v3';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -26,8 +26,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Never cache sync API calls
-  if (url.pathname.startsWith('/api/')) {
+  if (url.pathname.startsWith('/api/') || url.hostname === 'api.github.com') {
     return;
   }
   event.respondWith(

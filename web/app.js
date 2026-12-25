@@ -1,25 +1,92 @@
 /**
- * 机械设计 · 跨平台刷题助手
- * 支持 Windows / Android / 鸿蒙 4 及以下
- * 具备跨平台收藏夹、错题本、笔记与进度智能合并同步（局域网扫码 / 同步口令 / GitHub Gist / WebDAV）
+ * 机械设计 · 在线刷题助手
+ * 多端浏览器通用，支持 PWA 离线缓存、跨设备答题卡/收藏夹/错题本/笔记/自定义题库智能合并同步、
+ * 一键提交 GitHub 题目纠错 Issue，以及网页端题目导入与 AI Agent 自动化提示词。
  */
 (function () {
   const STORAGE_KEY = 'mech_quiz_state_v1';
   const SYNC_CFG_KEY = 'mech_quiz_sync_cfg_v1';
   const LAST_SESSION_KEY = 'mech_quiz_last_session_v1';
+  const GITHUB_REPO = 'hwh-1190/mech-design-quiz';
 
-  const QUESTIONS = Array.isArray(window.QUIZ_QUESTIONS) ? window.QUIZ_QUESTIONS : [];
-  const Q_BY_ID = new Map(QUESTIONS.map((q) => [q.id, q]));
+  const CHAPTERS = [
+    '总论与疲劳强度',
+    '螺纹连接',
+    '键花键与销连接',
+    '带传动',
+    '链传动',
+    '齿轮传动',
+    '蜗杆传动',
+    '轴与联轴器',
+    '滚动轴承',
+    '滑动轴承',
+    '弹簧与其他',
+    '标准件标记',
+  ];
+
+  const BASE_QUESTIONS = Array.isArray(window.QUIZ_QUESTIONS) ? window.QUIZ_QUESTIONS : [];
+
+  // ---------------- Resilient IndexedDB Backup (survives network/cache churn) ----------------
+  const IDBStore = {
+    _dbPromise: null,
+    open() {
+      if (this._dbPromise) return this._dbPromise;
+      this._dbPromise = new Promise((resolve) => {
+        if (!window.indexedDB) return resolve(null);
+        try {
+          const req = indexedDB.open('mech_quiz_persist_db', 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch (e) {
+          resolve(null);
+        }
+      });
+      return this._dbPromise;
+    },
+    async get(key) {
+      const db = await this.open();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction('kv', 'readonly');
+          const req = tx.objectStore('kv').get(key);
+          req.onsuccess = () => resolve(req.result ?? null);
+          req.onerror = () => resolve(null);
+        } catch (e) {
+          resolve(null);
+        }
+      });
+    },
+    async set(key, val) {
+      const db = await this.open();
+      if (!db) return;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction('kv', 'readwrite');
+          tx.objectStore('kv').put(val, key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch (e) {
+          resolve();
+        }
+      });
+    },
+  };
 
   // ---------------- State Helpers ----------------
   function emptyState() {
     return {
-      version: 1,
+      version: 2,
       updatedAt: 0,
-      favorites: {},   // qid -> { active, updatedAt }
-      wrongBook: {},   // qid -> { active, count, lastWrong, updatedAt }
-      answered: {},    // qid -> { choice, correct, updatedAt }
-      notes: {},       // qid -> { text, updatedAt }
+      favorites: {},       // qid -> { active, updatedAt }
+      wrongBook: {},       // qid -> { active, count, lastWrong, updatedAt }
+      answered: {},        // qid -> { choice, correct, updatedAt }
+      notes: {},           // qid -> { text, updatedAt }
+      customQuestions: {}, // qid -> { active, q: {...}, updatedAt }
       examHistory: [],
       settings: {
         theme: 'light',
@@ -30,7 +97,7 @@
     };
   }
 
-  function loadState() {
+  function loadStateSync() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
@@ -38,13 +105,14 @@
         const st = emptyState();
         Object.assign(st, parsed);
         st.settings = Object.assign(emptyState().settings, parsed.settings || {});
+        st.customQuestions = parsed.customQuestions || {};
         return st;
       }
     } catch (e) {}
     return emptyState();
   }
 
-  function loadSyncCfg() {
+  function loadSyncCfgSync() {
     try {
       return JSON.parse(localStorage.getItem(SYNC_CFG_KEY) || '{}');
     } catch (e) {
@@ -53,7 +121,10 @@
   }
 
   function saveSyncCfg(cfg) {
-    localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(cfg));
+    try {
+      localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(cfg));
+    } catch (e) {}
+    IDBStore.set(SYNC_CFG_KEY, cfg).catch(() => {});
   }
 
   function mergeStates(a, b) {
@@ -84,9 +155,10 @@
     out.wrongBook = mergeMap('wrongBook');
     out.answered = mergeMap('answered');
     out.notes = mergeMap('notes');
+    out.customQuestions = mergeMap('customQuestions');
 
     const histMap = new Map();
-    for (const h of [...(a.examHistory || []), ...(b.examHistory || [])]) {
+    for (const h of [...((a && a.examHistory) || []), ...((b && b.examHistory) || [])]) {
       const id = h.id || `${h.date}_${h.score}`;
       histMap.set(id, h);
     }
@@ -94,20 +166,72 @@
       .sort((x, y) => (y.date || 0) - (x.date || 0))
       .slice(0, 50);
 
-    out.settings = Object.assign({}, a.settings || {}, b.settings || {});
-    out.updatedAt = Date.now();
+    out.settings = Object.assign({}, emptyState().settings, (a && a.settings) || {}, (b && b.settings) || {});
+    out.updatedAt = Math.max((a && a.updatedAt) || 0, (b && b.updatedAt) || 0, Date.now());
     return out;
   }
 
+  // ---------------- Built-in AI Agent Prompts ----------------
+  const AGENT_PROMPTS = {
+    antigravity: `请帮我把新提供的机械设计试题文件（PDF / Word / 扫描图 / JSON）核查、整理并导入到开源刷题仓库 ${GITHUB_REPO} 中：
+
+1. **提取与转录**：读取我提供的新资料中的所有选择题（忽略纯主观计算/画图题），完整保留背景条件与题干并**合并为一个完整 stem**（禁止将小数或背景条件截断拆分），准确提取 A/B/C/D 选项；如有配图，清晰裁剪并保存到 \`web/assets/images/\`（命名为 \`<前缀>_q<题号>.png\`）。
+2. **专业核验（重要）**：依据濮良贵《机械设计》逐题核验答案（如原卷有手写标注错误或印刷勘误，请在 \`explanation\` 中注明并给出正确结论），为每道题分配标准 \`chapter\`（必须严格从 \`docs/AI_AGENT_IMPORT_GUIDE.md\` 中的 12 个章节枚举选择）及简明中文解析。
+3. **脚本校验与打包**：将新题整理为标准 JSON 文件后，运行仓库自带脚本：
+   \`python scripts/import_questions.py <新题.json> --prefix <前缀>\`
+   确保 0 缺答案、0 缺选项、0 缺配图，且自动完成去重标记、更新 \`web/questions.js\` 与重新打包离线单文件版。
+4. **本地测试与上传**：运行本地测试验证无误后，提交到 Git 并推送至 \`main\` 分支，跟踪 GitHub Pages 自动部署工作流直至在线网址验证通过。`,
+
+    codex: `You are working in the open-source quiz repository \`${GITHUB_REPO}\`. Read \`docs/AI_AGENT_IMPORT_GUIDE.md\` first and follow every schema rule strictly.
+
+Task: Ingest, verify, package, and publish the new Mechanical Design multiple-choice questions I provide.
+1. Extract all multiple-choice questions from the provided source files into a temporary JSON array matching the repository schema (\`source\`, \`chapter\` strictly from the 12 allowed enums, unified \`stem\` with background merged cleanly—never split decimals or sentences, \`options\`, \`answer\`, \`explanation\`, optional \`images\`).
+2. Crop any referenced engineering diagrams cleanly into \`web/assets/images/\` with descriptive unique filenames.
+3. Independently verify every answer using Chinese university Mechanical Design principles (濮良贵《机械设计》); flag any source typos in \`explanation\`.
+4. Run \`python scripts/import_questions.py <new_questions.json> --prefix <short_prefix>\` to validate, deduplicate, merge into \`web/questions.js\`, and rebuild the standalone offline HTML bundle.
+5. Verify with \`python scripts/import_questions.py --verify-only\` and confirm zero schema/image/syntax errors.
+6. Commit the changes with a clear Chinese commit message, push to \`origin main\` (or open a PR if branch-protected), and report the added question count and any corrected answers.`,
+
+    claude: `请先阅读仓库内的 \`docs/AI_AGENT_IMPORT_GUIDE.md\` 与 \`scripts/import_questions.py\`，然后帮我完成新一批机械设计选择题的核查、导入打包与推送上线：
+
+1. **提取与配图裁剪**：从我提供的文件中提取全部选择题，背景与题干合并在同一 \`stem\` 字段内（注意不要截断小数或公式），如有示意图请裁剪至 \`web/assets/images/\`。
+2. **逐题专业复核**：按《机械设计》教材逐题复核答案与选项，补全 1~2 句简明解析，并严格归类到 12 个标准章节之一（可拆分并行子任务加速）。
+3. **一键导入与本地校验**：生成临时 JSON 后执行：
+   \`python scripts/import_questions.py <new_questions.json> --prefix <前缀>\`
+   再执行 \`python scripts/import_questions.py --verify-only\` 确认全题库校验、语法检查与离线包构建全部通过。
+4. **提交并推送到 GitHub**：确认本地无误后 \`git add\` / \`git commit\` / \`git push origin main\`，触发 GitHub Pages 自动构建并反馈最终新增题数与纠错清单。`,
+
+    deepseek: `# Role
+你是机械设计题库工程化维护 Agent，负责向开源仓库 \`${GITHUB_REPO}\` 安全导入新试题。
+
+# Workflow（请严格按顺序调用工具执行）
+Step 1 [读规范]: 读取 \`docs/AI_AGENT_IMPORT_GUIDE.md\`，确认 12 个合法章节枚举与 JSON Schema。
+Step 2 [提题与裁图]: 读取我提供的新试题文件，提取所有选择题。要求：
+- 共用背景条件与具体问题合并在同一个 \`stem\` 内（用 \`\\n\` 分段），绝不拆分截断；
+- 涉及机械简图/受力图的题目，将清晰配图保存至 \`web/assets/images/\` 并在 \`images\` 数组中引用文件名。
+Step 3 [深度推理验算]: 对每道题（特别是齿轮受力、螺栓预紧/总拉力、滚动轴承派生轴向力与当量动载荷计算题）进行逐步公式验算，核对答案并写入 \`explanation\`。
+Step 4 [自动化打包与校验]: 将新题保存为临时 JSON，调用命令：
+\`python scripts/import_questions.py <new_questions.json> --prefix <前缀>\`
+并执行 \`python scripts/import_questions.py --verify-only\`，确认返回码为 0 且无任何错误。
+Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`git commit\` 并 \`git push origin main\`，汇报新增题数、配图数与核验纠错记录。`,
+  };
+
   // ---------------- App Runtime ----------------
   const App = {
-    state: loadState(),
-    syncCfg: loadSyncCfg(),
+    state: loadStateSync(),
+    syncCfg: loadSyncCfgSync(),
     currentTab: 'home',
-    homeGroupBy: 'source', // 'source' | 'chapter'
+    homeGroupBy: 'source',
     lanConnected: false,
     lanBaseUrl: '',
+    serverInfo: null,
     syncDebounce: null,
+    gistDebounce: null,
+    gistInFlight: false,
+    pendingCloudSync: false,
+    retryTimer: null,
+    questions: [],
+    qById: new Map(),
 
     // Active Quiz Session
     session: {
@@ -115,20 +239,38 @@
       mode: 'practice', // 'practice' | 'recite' | 'exam'
       ids: [],
       index: 0,
-      examChoices: {}, // qid -> choice
+      examChoices: {},  // used for active mock exam before submit
+      redoing: {},      // qid -> true when user clicks "重做本题" in practice mode
       examSubmitted: false,
       timerHandle: null,
       startTime: 0,
     },
 
-    init() {
+    async init() {
+      this.rebuildQuestionIndex();
       this.applySettings();
       this.populateFilterSelects();
       this.bindEvents();
+      this.renderAgentPrompt('antigravity');
       this.renderAllStats();
       this.renderHomeBanks();
-      this.initSyncOnLoad();
+      this.renderCustomQList();
+      await this.restoreDurableDataAndSync();
       this.registerSW();
+    },
+
+    // Merge built-in questions + user-imported synced custom questions
+    rebuildQuestionIndex() {
+      const merged = [...BASE_QUESTIONS];
+      const customMap = this.state.customQuestions || {};
+      const customEntries = Object.values(customMap)
+        .filter((e) => e && e.active !== false && e.q && e.q.id)
+        .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+      for (const entry of customEntries) {
+        merged.push(entry.q);
+      }
+      this.questions = merged;
+      this.qById = new Map(merged.map((q) => [q.id, q]));
     },
 
     registerSW() {
@@ -137,19 +279,80 @@
       }
     },
 
+    async restoreDurableDataAndSync() {
+      // 1. Check URL hash for portable private config link (#gist_cfg=...)
+      try {
+        const hash = location.hash || '';
+        const m = hash.match(/gist_cfg=([A-Za-z0-9+/=_-]+)/);
+        if (m) {
+          const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const parsed = JSON.parse(new TextDecoder().decode(bytes));
+          if (parsed && (parsed.gistToken || parsed.gistId)) {
+            this.syncCfg = Object.assign({}, this.syncCfg, parsed);
+            saveSyncCfg(this.syncCfg);
+            history.replaceState(null, '', location.pathname + location.search);
+            this.toast('已从配置链接恢复云端同步凭据！');
+          }
+        }
+      } catch (e) {}
+
+      // 2. Recover syncCfg and state from IndexedDB if localStorage was wiped/incomplete
+      try {
+        const idbCfg = await IDBStore.get(SYNC_CFG_KEY);
+        if (idbCfg && typeof idbCfg === 'object') {
+          let restored = false;
+          for (const k of ['gistToken', 'gistId', 'gistAuto', 'davUrl', 'davUser', 'davPass', 'lanUrl']) {
+            if (!this.syncCfg[k] && idbCfg[k] !== undefined && idbCfg[k] !== '') {
+              this.syncCfg[k] = idbCfg[k];
+              restored = true;
+            }
+          }
+          if (restored) saveSyncCfg(this.syncCfg);
+        } else if (Object.keys(this.syncCfg).length) {
+          IDBStore.set(SYNC_CFG_KEY, this.syncCfg).catch(() => {});
+        }
+
+        const idbState = await IDBStore.get(STORAGE_KEY);
+        if (idbState && typeof idbState === 'object') {
+          this.state = mergeStates(this.state, idbState);
+          this.rebuildQuestionIndex();
+          this.populateFilterSelects();
+          this.applySettings();
+          this.renderAllStats();
+          this.renderHomeBanks();
+          this.renderCustomQList();
+        }
+      } catch (e) {}
+
+      await this.initSyncOnLoad();
+    },
+
     saveState(triggerSync = true) {
       this.state.updatedAt = Date.now();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+      } catch (e) {}
+      IDBStore.set(STORAGE_KEY, this.state).catch(() => {});
       this.renderAllStats();
       if (triggerSync) {
-        if (this.lanBaseUrl) {
+        if (this.lanBaseUrl && this.lanConnected) {
           clearTimeout(this.syncDebounce);
           this.syncDebounce = setTimeout(() => this.syncWithLan(true), 700);
-        } else if (this.syncCfg.gistToken && this.syncCfg.gistAuto !== false) {
-          clearTimeout(this.gistDebounce);
-          this.gistDebounce = setTimeout(() => this.syncWithGist(true), 2500);
+        }
+        // IMPORTANT: Gist auto-sync NEVER gets blocked by lanBaseUrl!
+        if (this.syncCfg.gistToken && this.syncCfg.gistAuto !== false) {
+          this.pendingCloudSync = true;
+          this.scheduleCloudSync(1800);
         }
       }
+    },
+
+    scheduleCloudSync(delayMs = 1500) {
+      clearTimeout(this.gistDebounce);
+      this.gistDebounce = setTimeout(() => this.syncWithGist(true, 0), delayMs);
     },
 
     applySettings() {
@@ -164,7 +367,7 @@
       if (chkAutoRem) chkAutoRem.checked = !!s.autoRemoveWrong;
     },
 
-    toast(msg, ms = 2200) {
+    toast(msg, ms = 2400) {
       const el = document.getElementById('toast');
       el.textContent = msg;
       el.classList.remove('hidden');
@@ -174,8 +377,8 @@
 
     // ---------------- Helpers ----------------
     getActiveQuestions(forPaper = false) {
-      if (forPaper || this.state.settings.dedup === false) return QUESTIONS;
-      return QUESTIONS.filter((q) => !q.dupOf);
+      if (forPaper || this.state.settings.dedup === false) return this.questions;
+      return this.questions.filter((q) => !q.dupOf);
     },
 
     isFav(qid) {
@@ -187,11 +390,12 @@
     },
 
     getFavIds() {
-      return QUESTIONS.filter((q) => this.isFav(q.id)).map((q) => q.id);
+      return this.questions.filter((q) => this.isFav(q.id)).map((q) => q.id);
     },
 
     getWrongIds() {
-      return QUESTIONS.filter((q) => this.isWrong(q.id))
+      return this.questions
+        .filter((q) => this.isWrong(q.id))
         .sort((a, b) => (this.state.wrongBook[b.id]?.lastWrong || 0) - (this.state.wrongBook[a.id]?.lastWrong || 0))
         .map((q) => q.id);
     },
@@ -224,25 +428,30 @@
       if (tab === 'wrong') this.renderWrongList();
       if (tab === 'favorites') this.renderFavList();
       if (tab === 'search') this.renderSearch();
+      if (tab === 'import') this.renderCustomQList();
       if (tab === 'sync') this.renderSyncPanel();
       window.scrollTo({ top: 0, behavior: 'instant' });
     },
 
     // ---------------- Stats & Filters ----------------
     populateFilterSelects() {
-      const chapters = [...new Set(QUESTIONS.map((q) => q.chapter).filter(Boolean))];
-      const sources = [...new Set(QUESTIONS.map((q) => q.source).filter(Boolean))];
+      const chapters = [...new Set([...CHAPTERS, ...this.questions.map((q) => q.chapter).filter(Boolean)])];
+      const sources = [...new Set(this.questions.map((q) => q.source).filter(Boolean))];
 
       const fill = (id, items, label) => {
         const el = document.getElementById(id);
         if (!el) return;
-        el.innerHTML = `<option value="">${label}</option>` + items.map((x) => `<option value="${this.esc(x)}">${this.esc(x)}</option>`).join('');
+        const prev = el.value;
+        el.innerHTML = (label ? `<option value="">${label}</option>` : '') +
+          items.map((x) => `<option value="${this.esc(x)}">${this.esc(x)}</option>`).join('');
+        if (prev && items.includes(prev)) el.value = prev;
       };
       fill('wrong-filter-chapter', chapters, '全部章节');
       fill('wrong-filter-source', sources, '全部来源');
       fill('fav-filter-chapter', chapters, '全部章节');
       fill('fav-filter-source', sources, '全部来源');
       fill('search-chapter', chapters, '全部章节');
+      fill('imp-chapter', CHAPTERS, null);
     },
 
     renderAllStats() {
@@ -259,6 +468,7 @@
       const acc = done ? Math.round((correct / done) * 100) : 0;
       const wrongCount = this.getWrongIds().length;
       const favCount = this.getFavIds().length;
+      const customCount = Object.values(this.state.customQuestions || {}).filter((e) => e && e.active !== false).length;
 
       const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
       setTxt('stat-done', done);
@@ -272,6 +482,7 @@
       setTxt('badge-fav-side', favCount);
       setTxt('wrong-count-title', wrongCount);
       setTxt('fav-count-title', favCount);
+      setTxt('custom-count-title', `已导入 ${customCount} 题`);
 
       const wm = document.getElementById('badge-wrong-mob');
       if (wm) { wm.textContent = wrongCount > 99 ? '99+' : wrongCount; wm.classList.toggle('hidden', wrongCount === 0); }
@@ -282,7 +493,7 @@
     renderHomeBanks() {
       const grid = document.getElementById('bank-grid');
       const groupBy = this.homeGroupBy;
-      const pool = groupBy === 'source' ? QUESTIONS : this.getActiveQuestions(false);
+      const pool = groupBy === 'source' ? this.questions : this.getActiveQuestions(false);
 
       const groups = new Map();
       for (const q of pool) {
@@ -323,10 +534,9 @@
         card.addEventListener('click', () => {
           const type = card.dataset.groupType;
           const name = card.dataset.groupName;
-          const list = (type === 'source' ? QUESTIONS : this.getActiveQuestions(false))
+          const list = (type === 'source' ? this.questions : this.getActiveQuestions(false))
             .filter((q) => (type === 'source' ? q.source : q.chapter) === name)
             .map((q) => q.id);
-          // Resume at first unanswered question
           const firstTodo = list.findIndex((id) => !this.state.answered[id]?.choice);
           this.startQuiz({
             title: name,
@@ -340,7 +550,8 @@
 
     // ---------------- Quiz Engine ----------------
     startQuiz({ title, mode = 'practice', ids, startIndex = 0 }) {
-      if (!ids || !ids.length) {
+      const validIds = (ids || []).filter((id) => this.qById.has(id));
+      if (!validIds.length) {
         this.toast('没有可练习的题目');
         return;
       }
@@ -348,16 +559,17 @@
       this.session = {
         title,
         mode,
-        ids: [...ids],
-        index: Math.max(0, Math.min(startIndex, ids.length - 1)),
+        ids: validIds,
+        index: Math.max(0, Math.min(startIndex, validIds.length - 1)),
         examChoices: {},
+        redoing: {},
         examSubmitted: false,
         timerHandle: null,
         startTime: Date.now(),
       };
       if (mode !== 'exam') {
         try {
-          localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ title, mode, ids: this.session.ids, index: this.session.index }));
+          localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ title, mode, ids: validIds, index: this.session.index }));
         } catch (e) {}
       }
 
@@ -402,7 +614,16 @@
     },
 
     currentQuestion() {
-      return Q_BY_ID.get(this.session.ids[this.session.index]);
+      return this.qById.get(this.session.ids[this.session.index]);
+    },
+
+    // Unified stem helper: guarantees background & stem are NEVER split across two boxes
+    getFullStem(q) {
+      if (!q) return '';
+      if (q.context && !String(q.stem || '').includes(q.context)) {
+        return `${q.context}\n${q.stem || ''}`.trim();
+      }
+      return String(q.stem || '').trim();
     },
 
     renderQuestion() {
@@ -426,23 +647,17 @@
         wrongBadge.classList.add('hidden');
       }
 
-      // Context (shared stem)
-      const ctxEl = document.getElementById('q-context');
-      if (q.context) {
-        ctxEl.textContent = q.context;
-        ctxEl.classList.remove('hidden');
-      } else {
-        ctxEl.classList.add('hidden');
-      }
+      // Unified single stem block (never split!)
+      document.getElementById('q-stem').textContent = this.getFullStem(q);
 
-      document.getElementById('q-stem').textContent = q.stem;
-
-      // Images
+      // Images (supports relative filenames AND embedded data:image/... URIs from custom imports)
       const imgWrap = document.getElementById('q-images');
       if (q.images && q.images.length) {
         imgWrap.innerHTML = q.images
           .map((src) => {
-            const fullSrc = (window.QUIZ_IMAGE_MAP && window.QUIZ_IMAGE_MAP[src]) || `./assets/images/${src}`;
+            const fullSrc = src.startsWith('data:') || src.startsWith('http')
+              ? src
+              : ((window.QUIZ_IMAGE_MAP && window.QUIZ_IMAGE_MAP[src]) || `./assets/images/${src}`);
             return `<img src="${fullSrc}" alt="题目配图" loading="lazy" />`;
           })
           .join('');
@@ -458,18 +673,23 @@
         imgWrap.classList.add('hidden');
       }
 
-      // Determine user choice & reveal state
+      // Determine user choice & reveal state — unified with synced this.state.answered!
       const isExam = this.session.mode === 'exam';
       const isRecite = this.session.mode === 'recite';
+      const isRedoing = !!this.session.redoing[q.id];
       let userChoice = null;
       if (isExam) {
         userChoice = this.session.examChoices[q.id] || null;
-      } else {
-        // In practice mode, show choice made in this session or saved?
-        // Using session.examChoices for current session attempts lets user re-practice freely!
-        userChoice = this.session.examChoices[q.id] || null;
+      } else if (!isRedoing) {
+        userChoice = this.state.answered[q.id]?.choice || null;
       }
       const showResult = isRecite || (isExam ? this.session.examSubmitted : !!userChoice);
+
+      // Show "重做本题" button when viewing a previously answered question in practice mode
+      const redoBtn = document.getElementById('btn-redo-q');
+      if (redoBtn) {
+        redoBtn.classList.toggle('hidden', isExam || isRecite || !userChoice);
+      }
 
       // Options
       const optsEl = document.getElementById('q-options');
@@ -534,7 +754,6 @@
       document.getElementById('btn-prev').disabled = idx === 0;
       document.getElementById('btn-next').textContent = idx === total - 1 ? (isExam && !this.session.examSubmitted ? '交卷 →' : '完成') : '下一题 →';
 
-      // Save last session index
       if (!isExam) {
         try {
           const last = JSON.parse(localStorage.getItem(LAST_SESSION_KEY) || '{}');
@@ -561,9 +780,10 @@
       }
 
       if (this.session.mode === 'recite') return;
-      if (this.session.examChoices[q.id]) return; // already answered in this round
+      const alreadyAnswered = !this.session.redoing[q.id] && !!this.state.answered[q.id]?.choice;
+      if (alreadyAnswered) return;
 
-      this.session.examChoices[q.id] = choice;
+      delete this.session.redoing[q.id];
       const isCorrect = choice === q.answer;
       const now = Date.now();
 
@@ -594,10 +814,10 @@
       this.session.examSubmitted = true;
 
       let ok = 0;
-      let wrongIds = [];
+      const wrongIds = [];
       const now = Date.now();
       for (const id of this.session.ids) {
-        const q = Q_BY_ID.get(id);
+        const q = this.qById.get(id);
         const ch = this.session.examChoices[id];
         const isOk = ch === q.answer;
         if (isOk) {
@@ -638,7 +858,7 @@
         <span>⏱ 用时 <strong>${Math.floor(duration / 60)}分${duration % 60}秒</strong></span>
       `;
       document.getElementById('exam-msg').textContent = wrongIds.length
-        ? `本次错题（${wrongIds.length} 题）已自动加入跨平台错题本！`
+        ? `本次错题（${wrongIds.length} 题）已自动加入同步错题本！`
         : '满分通关，机械设计稳了！';
       document.getElementById('btn-review-exam-wrong').style.display = wrongIds.length ? 'inline-flex' : 'none';
       document.getElementById('btn-review-exam-wrong').onclick = () => {
@@ -651,19 +871,29 @@
       this.renderSheet();
     },
 
+    // Unified Answer Sheet: syncs answered status across ALL devices!
     renderSheet() {
       const grid = document.getElementById('sheet-grid');
+      if (!grid) return;
       const isExam = this.session.mode === 'exam';
       grid.innerHTML = this.session.ids
         .map((id, i) => {
-          const q = Q_BY_ID.get(id);
-          const ch = this.session.examChoices[id];
+          const q = this.qById.get(id);
+          if (!q) return '';
           let cls = 'sheet-cell';
           if (i === this.session.index) cls += ' cur';
           if (this.isFav(id)) cls += ' fav';
-          if (ch) {
-            if (isExam && !this.session.examSubmitted) cls += ' answered';
-            else cls += ch === q.answer ? ' ok' : ' err';
+          if (isExam) {
+            const ch = this.session.examChoices[id];
+            if (ch) {
+              if (!this.session.examSubmitted) cls += ' answered';
+              else cls += ch === q.answer ? ' ok' : ' err';
+            }
+          } else {
+            const ansRec = this.state.answered[id];
+            if (ansRec && ansRec.choice) {
+              cls += ansRec.correct ? ' ok' : ' err';
+            }
           }
           return `<button class="${cls}" data-idx="${i}">${i + 1}</button>`;
         })
@@ -691,11 +921,8 @@
       this.state.favorites[qid] = { active: !cur, updatedAt: Date.now() };
       this.saveState(true);
       this.toast(!cur ? '⭐ 已加入收藏夹' : '已取消收藏');
-      if (this.currentTab === 'quiz') {
-        this.renderQuestion();
-      } else if (this.currentTab === 'favorites') {
-        this.renderFavList();
-      }
+      if (this.currentTab === 'quiz') this.renderQuestion();
+      else if (this.currentTab === 'favorites') this.renderFavList();
     },
 
     toggleWrongBook(qid) {
@@ -710,11 +937,306 @@
       };
       this.saveState(true);
       this.toast(!cur ? '📕 已加入错题本' : '已移出错题本');
-      if (this.currentTab === 'quiz') {
-        this.renderQuestion();
-      } else if (this.currentTab === 'wrong') {
-        this.renderWrongList();
+      if (this.currentTab === 'quiz') this.renderQuestion();
+      else if (this.currentTab === 'wrong') this.renderWrongList();
+    },
+
+    // ---------------- Question Error Reporting (GitHub Issue) ----------------
+    openIssueModal() {
+      const q = this.currentQuestion();
+      if (!q) return;
+      const preview = `[${q.id}] ${q.source} · 第${q.num}题（${q.chapter}）\n当前答案：${q.answer}\n${this.getFullStem(q)}`;
+      document.getElementById('issue-q-preview').textContent = preview;
+      document.getElementById('issue-type').value = '答案有误';
+      document.getElementById('issue-suggest-ans').value = '';
+      document.getElementById('issue-reason').value = '';
+      const stEl = document.getElementById('issue-status-msg');
+      stEl.textContent = '';
+      stEl.className = 'sync-status-msg';
+      document.getElementById('issue-modal').classList.remove('hidden');
+    },
+
+    async submitIssueReport() {
+      const q = this.currentQuestion();
+      if (!q) return;
+      const type = document.getElementById('issue-type').value;
+      const suggest = document.getElementById('issue-suggest-ans').value;
+      const reason = document.getElementById('issue-reason').value.trim();
+      const stEl = document.getElementById('issue-status-msg');
+
+      if (!reason) {
+        stEl.textContent = '请先填写问题描述与纠错原因！';
+        stEl.className = 'sync-status-msg err';
+        return;
       }
+
+      const optsText = Object.entries(q.options || {})
+        .map(([k, v]) => `- **${k}**. ${v}`)
+        .join('\n');
+      const title = `[题目纠错] ${q.source} 第${q.num}题 (${q.id}) - ${type}`;
+      const body = [
+        `### 题目信息`,
+        `- **题目 ID**：\`${q.id}\``,
+        `- **来源**：${q.source} · 第 ${q.num} 题`,
+        `- **章节**：${q.chapter}`,
+        `- **当前系统答案**：\`${q.answer}\``,
+        `- **问题类型**：${type}`,
+        suggest ? `- **建议正确答案**：\`${suggest}\`` : null,
+        ``,
+        `### 原题内容`,
+        this.getFullStem(q),
+        ``,
+        optsText,
+        ``,
+        `### 当前解析`,
+        q.explanation || '（无）',
+        ``,
+        `### 问题描述与纠错原因`,
+        reason,
+      ]
+        .filter((x) => x !== null)
+        .join('\n');
+
+      const fallbackUrl =
+        `https://github.com/${GITHUB_REPO}/issues/new?title=${encodeURIComponent(title)}` +
+        `&body=${encodeURIComponent(body)}&labels=${encodeURIComponent('question-fix')}`;
+
+      const token = (this.syncCfg.gistToken || '').trim();
+      const btn = document.getElementById('btn-submit-issue');
+      btn.disabled = true;
+
+      if (token) {
+        stEl.textContent = '正在通过 GitHub API 自动提交 Issue...';
+        stEl.className = 'sync-status-msg';
+        try {
+          const resp = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/issues`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ title, body, labels: ['question-fix'] }),
+          });
+          if (resp.ok) {
+            const issue = await resp.json();
+            stEl.innerHTML = `✅ 已自动提交到 GitHub Issue <a href="${issue.html_url}" target="_blank" rel="noopener">#${issue.number}</a>！感谢纠错反馈。`;
+            stEl.className = 'sync-status-msg ok';
+            this.toast(`纠错 Issue #${issue.number} 已自动提交！`);
+            btn.disabled = false;
+            return;
+          }
+          // Token lacks public_repo scope -> graceful fallback
+          stEl.innerHTML = `当前同步 Token 缺少 <code>public_repo</code> 权限，已为您打开预填好的 GitHub Issue 页面：<a href="${fallbackUrl}" target="_blank" rel="noopener">点此提交 Issue</a>（给 Token 勾选 public_repo 即可免跳转自动提 Issue）。`;
+          stEl.className = 'sync-status-msg ok';
+          window.open(fallbackUrl, '_blank', 'noopener');
+          btn.disabled = false;
+          return;
+        } catch (err) {
+          stEl.innerHTML = `直连提交失败（${this.esc(err.message)}），已打开预填提交页：<a href="${fallbackUrl}" target="_blank" rel="noopener">点此提交 Issue</a>`;
+          stEl.className = 'sync-status-msg err';
+          window.open(fallbackUrl, '_blank', 'noopener');
+          btn.disabled = false;
+          return;
+        }
+      }
+
+      stEl.innerHTML = `未配置 GitHub Token，已为您预填好纠错内容并打开 GitHub 页面：<a href="${fallbackUrl}" target="_blank" rel="noopener">点此提交 Issue</a>`;
+      stEl.className = 'sync-status-msg ok';
+      window.open(fallbackUrl, '_blank', 'noopener');
+      btn.disabled = false;
+    },
+
+    // ---------------- Question Import (Single + Batch JSON + AI Prompts) ----------------
+    async readCompressedImageFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('图片读取失败'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('图片解码失败'));
+          img.onload = () => {
+            const maxW = 760;
+            let w = img.width, h = img.height;
+            if (w > maxW) {
+              h = Math.round((h * maxW) / w);
+              w = maxW;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', 0.8));
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    },
+
+    normalizeImportedQuestion(raw, idxOffset = 0) {
+      const stemBase = String(raw.stem || '').trim();
+      const ctx = String(raw.context || '').trim();
+      const stem = ctx && !stemBase.includes(ctx) ? `${ctx}\n${stemBase}` : stemBase;
+      if (!stem) throw new Error('题干不能为空');
+
+      const opts = {};
+      const srcOpts = raw.options || {};
+      for (const k of ['A', 'B', 'C', 'D']) {
+        if (srcOpts[k] !== undefined && String(srcOpts[k]).trim() !== '') {
+          opts[k] = String(srcOpts[k]).trim();
+        }
+      }
+      if (Object.keys(opts).length < 2) throw new Error('至少需要填写 2 个有效选项');
+
+      const ans = String(raw.answer || '').trim().toUpperCase();
+      if (!opts[ans]) throw new Error(`正确答案 "${ans}" 不在已填写的选项中`);
+
+      const chapter = CHAPTERS.includes(raw.chapter) ? raw.chapter : '总论与疲劳强度';
+      const source = String(raw.source || '自定义导入题库').trim() || '自定义导入题库';
+      const id = raw.id && String(raw.id).startsWith('custom_')
+        ? String(raw.id)
+        : `custom_${Date.now().toString(36)}_${idxOffset}_${Math.random().toString(36).slice(2, 6)}`;
+      const existingInSource = this.questions.filter((q) => q.source === source).length;
+      const num = Number(raw.num) || existingInSource + 1 + idxOffset;
+
+      const qObj = {
+        id,
+        num,
+        source,
+        chapter,
+        stem,
+        options: opts,
+        answer: ans,
+        explanation: String(raw.explanation || '').trim() || `参考答案：${ans}（${opts[ans]}）。`,
+      };
+      if (Array.isArray(raw.images) && raw.images.length) {
+        qObj.images = raw.images.filter(Boolean);
+      }
+      return qObj;
+    },
+
+    async addSingleImportedQuestion() {
+      const msgEl = document.getElementById('imp-single-msg');
+      try {
+        const fileInput = document.getElementById('imp-image');
+        const images = [];
+        if (fileInput.files && fileInput.files[0]) {
+          images.push(await this.readCompressedImageFile(fileInput.files[0]));
+        }
+        const raw = {
+          source: document.getElementById('imp-source').value,
+          chapter: document.getElementById('imp-chapter').value,
+          stem: document.getElementById('imp-stem').value,
+          options: {
+            A: document.getElementById('imp-opt-a').value,
+            B: document.getElementById('imp-opt-b').value,
+            C: document.getElementById('imp-opt-c').value,
+            D: document.getElementById('imp-opt-d').value,
+          },
+          answer: document.getElementById('imp-answer').value,
+          explanation: document.getElementById('imp-explain').value,
+          images,
+        };
+        const q = this.normalizeImportedQuestion(raw, 0);
+        this.state.customQuestions[q.id] = { active: true, q, updatedAt: Date.now() };
+        this.rebuildQuestionIndex();
+        this.populateFilterSelects();
+        this.saveState(true);
+        this.renderCustomQList();
+
+        // Reset form fields except source/chapter
+        ['imp-stem', 'imp-opt-a', 'imp-opt-b', 'imp-opt-c', 'imp-opt-d', 'imp-explain'].forEach((id) => {
+          document.getElementById(id).value = '';
+        });
+        fileInput.value = '';
+
+        msgEl.textContent = `✅ 已成功添加题目（${q.source} · 第${q.num}题），已纳入题库并触发同步！`;
+        msgEl.className = 'sync-status-msg ok';
+        this.toast('新题目已导入题库！');
+      } catch (err) {
+        msgEl.textContent = `❌ 添加失败：${err.message}`;
+        msgEl.className = 'sync-status-msg err';
+      }
+    },
+
+    importBatchJson(text) {
+      const msgEl = document.getElementById('imp-batch-msg');
+      try {
+        const parsed = JSON.parse(text);
+        const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.questions) ? parsed.questions : [parsed]);
+        if (!arr.length) throw new Error('JSON 中没有题目');
+
+        const existingStems = new Set(this.questions.map((q) => q.stem.replace(/\s+/g, '')));
+        let added = 0;
+        let skipped = 0;
+        const now = Date.now();
+        arr.forEach((item, idx) => {
+          const q = this.normalizeImportedQuestion(item, idx);
+          const norm = q.stem.replace(/\s+/g, '');
+          if (existingStems.has(norm)) {
+            skipped++;
+            return;
+          }
+          existingStems.add(norm);
+          this.state.customQuestions[q.id] = { active: true, q, updatedAt: now + idx };
+          added++;
+        });
+
+        this.rebuildQuestionIndex();
+        this.populateFilterSelects();
+        this.saveState(true);
+        this.renderCustomQList();
+        msgEl.textContent = `✅ 批量导入完成：新增 ${added} 题${skipped ? `，跳过重复 ${skipped} 题` : ''}！`;
+        msgEl.className = 'sync-status-msg ok';
+        this.toast(`成功导入 ${added} 道新题！`);
+      } catch (err) {
+        msgEl.textContent = `❌ JSON 校验失败：${err.message}`;
+        msgEl.className = 'sync-status-msg err';
+      }
+    },
+
+    renderCustomQList() {
+      const box = document.getElementById('custom-q-list');
+      if (!box) return;
+      const items = Object.values(this.state.customQuestions || {})
+        .filter((e) => e && e.active !== false && e.q)
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      if (!items.length) {
+        box.innerHTML = '<div class="muted small">暂未手动导入自定义题目。</div>';
+        return;
+      }
+      box.innerHTML = items
+        .slice(0, 50)
+        .map((e) => `
+          <div class="custom-q-row">
+            <span><strong>[${this.esc(e.q.chapter)}]</strong> ${this.esc(e.q.stem.slice(0, 48))}</span>
+            <button class="btn-sm ghost btn-del-custom" data-qid="${e.q.id}">删除</button>
+          </div>
+        `)
+        .join('');
+      box.querySelectorAll('.btn-del-custom').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.qid;
+          if (this.state.customQuestions[id]) {
+            this.state.customQuestions[id].active = false;
+            this.state.customQuestions[id].updatedAt = Date.now();
+            this.rebuildQuestionIndex();
+            this.populateFilterSelects();
+            this.saveState(true);
+            this.renderCustomQList();
+            this.toast('已删除自定义题目');
+          }
+        });
+      });
+    },
+
+    renderAgentPrompt(agentKey) {
+      const area = document.getElementById('agent-prompt-preview');
+      if (area) area.value = AGENT_PROMPTS[agentKey] || AGENT_PROMPTS.antigravity;
     },
 
     // ---------------- Lists: Wrong, Favorites, Search ----------------
@@ -732,7 +1254,8 @@
       container.innerHTML = ids
         .slice(0, 200)
         .map((id, idx) => {
-          const q = Q_BY_ID.get(id);
+          const q = this.qById.get(id);
+          if (!q) return '';
           const wb = this.state.wrongBook[id];
           const note = this.state.notes[id]?.text;
           return `
@@ -748,7 +1271,7 @@
                   ${modeType === 'fav' ? `<button class="btn-sm ghost btn-del-fav" data-qid="${q.id}">取消收藏</button>` : ''}
                 </div>
               </div>
-              <div class="q-list-stem">${this.esc(q.stem)}</div>
+              <div class="q-list-stem">${this.esc(this.getFullStem(q))}</div>
               <div class="q-list-foot">
                 <span>答案：<strong>${this.esc(q.answer)}</strong>${q.images?.length ? ' · 🖼含配图' : ''}</span>
                 <span>${note ? `📝 ${this.esc(note.slice(0, 24))}` : '点击进入练习 →'}</span>
@@ -788,8 +1311,8 @@
       const ch = document.getElementById('wrong-filter-chapter').value;
       const src = document.getElementById('wrong-filter-source').value;
       return this.getWrongIds().filter((id) => {
-        const q = Q_BY_ID.get(id);
-        return (!ch || q.chapter === ch) && (!src || q.source === src);
+        const q = this.qById.get(id);
+        return q && (!ch || q.chapter === ch) && (!src || q.source === src);
       });
     },
 
@@ -801,8 +1324,8 @@
       const ch = document.getElementById('fav-filter-chapter').value;
       const src = document.getElementById('fav-filter-source').value;
       return this.getFavIds().filter((id) => {
-        const q = Q_BY_ID.get(id);
-        return (!ch || q.chapter === ch) && (!src || q.source === src);
+        const q = this.qById.get(id);
+        return q && (!ch || q.chapter === ch) && (!src || q.source === src);
       });
     },
 
@@ -818,8 +1341,7 @@
         if (ch && q.chapter !== ch) return false;
         if (!kw) return true;
         const hay = [
-          q.stem,
-          q.context || '',
+          this.getFullStem(q),
           q.explanation || '',
           q.source || '',
           ...Object.values(q.options || {}),
@@ -835,7 +1357,7 @@
       this.renderQuestionList('search-list', matched.map((q) => q.id), 'search');
     },
 
-    // ---------------- Cross-Platform Sync Engine ----------------
+    // ---------------- Multi-Device Sync Engine (Network-Switch Resilient!) ----------------
     setSyncBadge(status, label) {
       const dot = document.getElementById('sync-dot');
       const lbl = document.getElementById('sync-label');
@@ -843,8 +1365,21 @@
       lbl.textContent = label;
     },
 
-    async initSyncOnLoad() {
-      // Populate saved sync config inputs
+    refreshActiveViewAfterSync() {
+      this.rebuildQuestionIndex();
+      this.populateFilterSelects();
+      this.renderAllStats();
+      if (this.currentTab === 'home') this.renderHomeBanks();
+      if (this.currentTab === 'quiz') {
+        this.renderQuestion();
+        this.renderSheet();
+      }
+      if (this.currentTab === 'wrong') this.renderWrongList();
+      if (this.currentTab === 'favorites') this.renderFavList();
+      if (this.currentTab === 'import') this.renderCustomQList();
+    },
+
+    populateSyncInputs() {
       if (this.syncCfg.lanUrl) document.getElementById('lan-server-url').value = this.syncCfg.lanUrl;
       if (this.syncCfg.gistToken) document.getElementById('gist-token').value = this.syncCfg.gistToken;
       if (this.syncCfg.gistId) document.getElementById('gist-id').value = this.syncCfg.gistId;
@@ -853,8 +1388,11 @@
       if (this.syncCfg.davUrl) document.getElementById('dav-url').value = this.syncCfg.davUrl;
       if (this.syncCfg.davUser) document.getElementById('dav-user').value = this.syncCfg.davUser;
       if (this.syncCfg.davPass) document.getElementById('dav-pass').value = this.syncCfg.davPass;
+    },
 
-      // Auto-detect if served by local/LAN server.py (only on localhost / private LAN IPs)
+    async initSyncOnLoad() {
+      this.populateSyncInputs();
+
       const isLocalHost = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
       if (location.protocol.startsWith('http') && isLocalHost) {
         try {
@@ -866,25 +1404,50 @@
               this.lanConnected = true;
               this.serverInfo = info;
               document.getElementById('lan-server-url').value = info.primaryUrl || location.origin;
+              // Restore Gist cfg from local server disk if browser lost localStorage across IP changes!
+              try {
+                const cfgResp = await fetch(`${location.origin}/api/cfg`, { cache: 'no-store' });
+                if (cfgResp.ok) {
+                  const cfgData = await cfgResp.json();
+                  if (cfgData.ok && cfgData.cfg) {
+                    const mergedCfg = Object.assign({}, cfgData.cfg, this.syncCfg);
+                    this.syncCfg = mergedCfg;
+                    saveSyncCfg(this.syncCfg);
+                    this.populateSyncInputs();
+                  }
+                }
+              } catch (e) {}
               await this.syncWithLan(true);
-              return;
             }
           }
         } catch (e) {}
       }
 
-      // If GitHub Gist cloud sync is configured & auto-sync enabled, auto-pull & merge on load!
       if (this.syncCfg.gistToken && this.syncCfg.gistAuto !== false) {
-        await this.syncWithGist(true);
-        return;
+        await this.syncWithGist(true, 0);
+      } else if (!this.lanConnected) {
+        this.setSyncBadge('', location.protocol === 'https:' ? '在线/本地' : '离线本地');
       }
 
-      // If user previously configured a LAN URL (e.g. from offline HTML), try silently
-      if (this.syncCfg.lanUrl && isLocalHost) {
-        this.lanBaseUrl = this.syncCfg.lanUrl.replace(/\/+$/, '');
-        this.syncWithLan(true);
-      } else {
-        this.setSyncBadge('', location.protocol === 'https:' ? '在线/本地' : '离线本地');
+      // Network switch & app resume automatic re-sync listeners!
+      const onNetworkOrResume = () => {
+        if (this.syncCfg.gistToken && this.syncCfg.gistAuto !== false) {
+          if (navigator.onLine !== false) {
+            this.scheduleCloudSync(1200);
+          }
+        }
+      };
+      window.addEventListener('online', onNetworkOrResume);
+      window.addEventListener('focus', () => {
+        if (this.pendingCloudSync || (this.syncCfg.gistToken && this.syncCfg.gistAuto !== false)) {
+          this.scheduleCloudSync(800);
+        }
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') onNetworkOrResume();
+      });
+      if (navigator.connection && navigator.connection.addEventListener) {
+        navigator.connection.addEventListener('change', onNetworkOrResume);
       }
     },
 
@@ -895,37 +1458,43 @@
       if (this.serverInfo && this.serverInfo.lanUrls && this.serverInfo.lanUrls.length) {
         const primary = this.serverInfo.primaryUrl;
         qrArea.classList.remove('hidden');
-        if (window.MiniQR) {
-          qrBox.innerHTML = window.MiniQR.toSVG(primary, 168);
-        }
+        if (window.MiniQR) qrBox.innerHTML = window.MiniQR.toSVG(primary, 168);
         urlsEl.innerHTML =
-          `<strong>📱 手机扫码打开（局域网实时同步）</strong>` +
+          `<strong>📱 扫码打开（局域网实时同步）</strong>` +
           this.serverInfo.lanUrls
             .map((u) => `<div class="lan-url-chip" title="点击复制" onclick="navigator.clipboard?.writeText('${u}');App.toast('已复制地址')">${u}</div>`)
             .join('') +
-          `<div class="muted small" style="margin-top:6px">确保手机与电脑连在同一个 Wi-Fi 或手机热点下</div>`;
+          `<div class="muted small" style="margin-top:6px">同一局域网下的手机与电脑均可扫码互通</div>`;
       } else if (location.protocol === 'https:') {
         const pageUrl = location.href.split('#')[0].split('?')[0];
         qrArea.classList.remove('hidden');
-        if (window.MiniQR) {
-          qrBox.innerHTML = window.MiniQR.toSVG(pageUrl, 168);
-        }
+        if (window.MiniQR) qrBox.innerHTML = window.MiniQR.toSVG(pageUrl, 168);
         urlsEl.innerHTML =
-          `<strong>📱 手机扫码直接打开在线版（支持 PWA 离线安装）</strong>` +
+          `<strong>📱 扫码在其他设备打开在线版</strong>` +
           `<div class="lan-url-chip" title="点击复制" onclick="navigator.clipboard?.writeText('${pageUrl}');App.toast('已复制网址')">${pageUrl}</div>` +
-          `<div class="muted small" style="margin-top:6px">华为鸿蒙4/安卓扫码打开后可「添加到主屏幕」，配合下方 GitHub Gist 或口令即可跨设备同步收藏夹与错题本</div>`;
+          `<div class="muted small" style="margin-top:6px">建议固定使用此 HTTPS 网址或添加到主屏幕，换网无需重输同步凭据</div>`;
       } else {
         qrArea.classList.add('hidden');
       }
     },
 
+    async persistCfgToLocalServerIfAvailable() {
+      if (this.lanConnected && this.lanBaseUrl) {
+        fetch(`${this.lanBaseUrl}/api/cfg`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cfg: this.syncCfg }),
+        }).catch(() => {});
+      }
+    },
+
     async syncWithLan(silent = false) {
       const inputUrl = (document.getElementById('lan-server-url').value || '').trim().replace(/\/+$/, '');
-      const base = inputUrl || this.lanBaseUrl || (location.protocol.startsWith('http') ? location.origin : '');
+      const base = inputUrl || this.lanBaseUrl || '';
       const msgEl = document.getElementById('lan-sync-msg');
       if (!base) {
         if (!silent) {
-          msgEl.textContent = '请先填写电脑端局域网地址（例如 http://192.168.1.100:8765）';
+          msgEl.textContent = '请先填写本地局域网服务地址（例如 http://192.168.1.100:8765）';
           msgEl.className = 'sync-status-msg err';
         }
         return;
@@ -952,54 +1521,54 @@
         this.setSyncBadge('online', '已同步');
         msgEl.textContent = `✅ 局域网同步成功（${t}）· 收藏 ${this.getFavIds().length} 题 · 错题 ${this.getWrongIds().length} 题`;
         msgEl.className = 'sync-status-msg ok';
-        if (!silent) this.toast('局域网收藏夹与错题本已同步！');
-        if (this.currentTab === 'home') this.renderHomeBanks();
-        if (this.currentTab === 'wrong') this.renderWrongList();
-        if (this.currentTab === 'favorites') this.renderFavList();
+        if (!silent) this.toast('局域网数据已同步！');
+        this.refreshActiveViewAfterSync();
       } catch (err) {
-        this.setSyncBadge('', '离线本地');
+        this.lanConnected = false;
+        this.setSyncBadge('', this.syncCfg.gistToken ? '云端待重连' : '离线本地');
         if (!silent) {
-          msgEl.textContent = `❌ 无法连接同步服务器：${err.message}（请确认电脑已运行 启动刷题软件.bat 且在同一局域网）`;
+          msgEl.textContent = `❌ 无法连接局域网服务：${err.message}`;
           msgEl.className = 'sync-status-msg err';
         }
       }
     },
 
-    // Compact sync code (Base64 encoded minimal payload — 100% compatible with HarmonyOS 4 / Android / Windows)
     encodeSyncCode() {
       const compact = {
-        v: 1,
+        v: 2,
         f: this.state.favorites,
         w: this.state.wrongBook,
         a: this.state.answered,
         n: this.state.notes,
+        c: this.state.customQuestions,
         h: this.state.examHistory.slice(0, 15),
       };
       const json = JSON.stringify(compact);
       const bytes = new TextEncoder().encode(json);
       let bin = '';
       for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      return 'MECH1:' + btoa(bin);
+      return 'MECH2:' + btoa(bin);
     },
 
     decodeSyncCode(raw) {
       const s = (raw || '').trim();
       if (!s) throw new Error('口令为空');
       let jsonStr = s;
-      if (s.startsWith('MECH1:')) {
+      if (s.startsWith('MECH1:') || s.startsWith('MECH2:')) {
         const bin = atob(s.slice(6).replace(/\s+/g, ''));
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         jsonStr = new TextDecoder().decode(bytes);
       }
       const obj = JSON.parse(jsonStr);
-      if (obj.v === 1 && (obj.f || obj.w || obj.a)) {
+      if ((obj.v === 1 || obj.v === 2) && (obj.f || obj.w || obj.a || obj.c)) {
         return {
-          version: 1,
+          version: 2,
           favorites: obj.f || {},
           wrongBook: obj.w || {},
           answered: obj.a || {},
           notes: obj.n || {},
+          customQuestions: obj.c || {},
           examHistory: obj.h || [],
           settings: {},
         };
@@ -1007,7 +1576,23 @@
       return obj;
     },
 
-    async syncWithGist(silent = false) {
+    async findExistingSyncGistId(headers) {
+      try {
+        const r = await fetch('https://api.github.com/gists?per_page=50', { headers, cache: 'no-store' });
+        if (!r.ok) return '';
+        const list = await r.json();
+        const found = (list || []).find((g) => g.files && g.files['mech_design_quiz_sync.json']);
+        return found ? found.id : '';
+      } catch (e) {
+        return '';
+      }
+    },
+
+    async syncWithGist(silent = false, retryCount = 0) {
+      if (this.gistInFlight) {
+        this.pendingCloudSync = true;
+        return;
+      }
       const token = (document.getElementById('gist-token').value || this.syncCfg.gistToken || '').trim();
       let gistId = (document.getElementById('gist-id').value || this.syncCfg.gistId || '').trim();
       const msgEl = document.getElementById('cloud-sync-msg');
@@ -1019,25 +1604,40 @@
         return;
       }
       this.syncCfg.gistToken = token;
-      this.syncCfg.gistId = gistId;
+      if (gistId) this.syncCfg.gistId = gistId;
       saveSyncCfg(this.syncCfg);
+      this.persistCfgToLocalServerIfAvailable();
 
+      this.gistInFlight = true;
       this.setSyncBadge('syncing', '云同步中...');
       const headers = {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',
         'Content-Type': 'application/json',
       };
+
       try {
+        // Auto-discover existing Gist ID if blank so user never creates duplicates!
+        if (!gistId) {
+          gistId = await this.findExistingSyncGistId(headers);
+        }
+
         let remoteState = emptyState();
         if (gistId) {
-          const r = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+          const r = await fetch(`https://api.github.com/gists/${gistId}`, { headers, cache: 'no-store' });
           if (r.ok) {
             const g = await r.json();
             const f = g.files && g.files['mech_design_quiz_sync.json'];
-            if (f && f.content) {
-              remoteState = JSON.parse(f.content);
+            if (f) {
+              let content = f.content;
+              if (f.truncated && f.raw_url) {
+                const rawResp = await fetch(f.raw_url, { cache: 'no-store' });
+                if (rawResp.ok) content = await rawResp.text();
+              }
+              if (content) remoteState = JSON.parse(content);
             }
+          } else if (r.status === 401) {
+            throw new Error('Token 无效或已过期 (HTTP 401)');
           } else if (r.status !== 404) {
             throw new Error(`读取 Gist 失败 (HTTP ${r.status})`);
           }
@@ -1045,10 +1645,10 @@
 
         const merged = mergeStates(this.state, remoteState);
         const body = JSON.stringify({
-          description: '机械设计跨平台刷题助手同步数据',
+          description: '机械设计刷题助手多端同步数据',
           public: false,
           files: {
-            'mech_design_quiz_sync.json': { content: JSON.stringify(merged, null, 2) },
+            'mech_design_quiz_sync.json': { content: JSON.stringify(merged) },
           },
         });
 
@@ -1058,25 +1658,43 @@
         if (!w.ok) throw new Error(`写入 Gist 失败 (HTTP ${w.status})`);
         const saved = await w.json();
         gistId = saved.id;
+
         document.getElementById('gist-id').value = gistId;
         this.syncCfg.gistId = gistId;
         saveSyncCfg(this.syncCfg);
+        this.persistCfgToLocalServerIfAvailable();
 
         this.state = merged;
+        this.pendingCloudSync = false;
         this.saveState(false);
+
         const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
         this.setSyncBadge('online', '云端已同步');
-        msgEl.textContent = `✅ GitHub Gist 同步成功（${t}）！Gist ID: ${gistId} · 收藏 ${this.getFavIds().length} 题 · 错题 ${this.getWrongIds().length} 题`;
+        const doneCount = Object.values(this.state.answered || {}).filter((a) => a && a.choice).length;
+        msgEl.textContent = `✅ 云端同步成功（${t}）· 已答 ${doneCount} 题 · 收藏 ${this.getFavIds().length} 题 · 错题 ${this.getWrongIds().length} 题（凭据已持久化，换网自动重连）`;
         msgEl.className = 'sync-status-msg ok';
-        if (!silent) this.toast('云端收藏夹与错题本已同步！');
-        if (this.currentTab === 'home') this.renderHomeBanks();
-        if (this.currentTab === 'wrong') this.renderWrongList();
-        if (this.currentTab === 'favorites') this.renderFavList();
+        if (!silent) this.toast('云端答题卡、收藏夹与错题本已同步！');
+        this.refreshActiveViewAfterSync();
       } catch (err) {
-        this.setSyncBadge('', location.protocol === 'https:' ? '在线/本地' : '离线本地');
+        this.setSyncBadge('', '网络待重连');
+        // Retry automatically on transient network-handoff errors (up to 3 times)
+        const isAuthErr = String(err.message || '').includes('401');
+        if (!isAuthErr && retryCount < 3) {
+          const backoff = [1500, 4000, 8000][retryCount] || 5000;
+          clearTimeout(this.retryTimer);
+          this.retryTimer = setTimeout(() => {
+            if (navigator.onLine !== false) this.syncWithGist(true, retryCount + 1);
+          }, backoff);
+        }
         if (!silent) {
-          msgEl.textContent = `❌ 云端同步失败：${err.message}`;
+          msgEl.textContent = `❌ 云端同步失败：${err.message}（若刚切换网络，系统将在几秒内自动重试）`;
           msgEl.className = 'sync-status-msg err';
+        }
+      } finally {
+        this.gistInFlight = false;
+        if (this.pendingCloudSync && navigator.onLine !== false) {
+          this.pendingCloudSync = false;
+          this.scheduleCloudSync(1200);
         }
       }
     },
@@ -1129,16 +1747,16 @@
         msgEl.textContent = `✅ WebDAV 同步成功！收藏 ${this.getFavIds().length} 题 · 错题 ${this.getWrongIds().length} 题`;
         msgEl.className = 'sync-status-msg ok';
         this.toast('WebDAV 同步完成！');
+        this.refreshActiveViewAfterSync();
       } catch (err) {
         this.setSyncBadge('', '离线本地');
-        msgEl.textContent = `❌ WebDAV 同步失败：${err.message}（若在手机直接遇到跨域限制，建议使用 GitHub Gist 或局域网/口令同步）`;
+        msgEl.textContent = `❌ WebDAV 同步失败：${err.message}`;
         msgEl.className = 'sync-status-msg err';
       }
     },
 
     // ---------------- Event Bindings ----------------
     bindEvents() {
-      // Navigation
       document.querySelectorAll('.nav-item, .bnav-item').forEach((btn) => {
         btn.addEventListener('click', () => this.switchTab(btn.dataset.tab));
       });
@@ -1167,7 +1785,9 @@
         try {
           const last = JSON.parse(localStorage.getItem(LAST_SESSION_KEY) || 'null');
           if (last && last.ids && last.ids.length) {
-            this.startQuiz({ title: last.title, mode: last.mode || 'practice', ids: last.ids, startIndex: last.index || 0 });
+            const firstTodo = last.ids.findIndex((id) => !this.state.answered[id]?.choice);
+            const idx = firstTodo >= 0 ? firstTodo : (last.index || 0);
+            this.startQuiz({ title: last.title, mode: last.mode || 'practice', ids: last.ids, startIndex: idx });
             return;
           }
         } catch (e) {}
@@ -1223,6 +1843,12 @@
           this.toast('已经是最后一题啦！');
         }
       });
+      document.getElementById('btn-redo-q').addEventListener('click', () => {
+        const q = this.currentQuestion();
+        if (!q) return;
+        this.session.redoing[q.id] = true;
+        this.renderQuestion();
+      });
       document.getElementById('btn-fav-toggle').addEventListener('click', () => {
         const q = this.currentQuestion();
         if (q) this.toggleFavorite(q.id);
@@ -1246,6 +1872,11 @@
           expEl.classList.add('hidden');
         }
       });
+      document.getElementById('btn-report-issue').addEventListener('click', () => this.openIssueModal());
+      document.getElementById('btn-close-issue-modal').addEventListener('click', () => document.getElementById('issue-modal').classList.add('hidden'));
+      document.getElementById('btn-cancel-issue').addEventListener('click', () => document.getElementById('issue-modal').classList.add('hidden'));
+      document.getElementById('btn-submit-issue').addEventListener('click', () => this.submitIssueReport());
+
       document.getElementById('chk-recite-mode').addEventListener('change', (e) => {
         if (this.session.mode === 'exam') return;
         this.session.mode = e.target.checked ? 'recite' : 'practice';
@@ -1262,7 +1893,6 @@
         document.getElementById('exam-modal').classList.add('hidden');
       });
 
-      // Answer sheet toggle (mobile)
       document.getElementById('btn-open-sheet').addEventListener('click', () => {
         document.getElementById('sheet-panel').classList.toggle('open');
       });
@@ -1270,7 +1900,6 @@
         document.getElementById('sheet-panel').classList.remove('open');
       });
 
-      // Note auto-save
       let noteTimer = null;
       document.getElementById('q-note-input').addEventListener('input', (e) => {
         const q = this.currentQuestion();
@@ -1284,7 +1913,7 @@
         }, 450);
       });
 
-      // Wrong book & Favorites controls
+      // Wrong & Favorites
       document.getElementById('wrong-filter-chapter').addEventListener('change', () => this.renderWrongList());
       document.getElementById('wrong-filter-source').addEventListener('change', () => this.renderWrongList());
       document.getElementById('chk-auto-remove-wrong').addEventListener('change', (e) => {
@@ -1311,6 +1940,77 @@
       document.getElementById('search-input').addEventListener('input', () => this.renderSearch());
       document.getElementById('search-chapter').addEventListener('change', () => this.renderSearch());
 
+      // Question Import bindings
+      document.getElementById('btn-add-single-q').addEventListener('click', () => this.addSingleImportedQuestion());
+      document.getElementById('btn-import-json-q').addEventListener('click', () => {
+        const text = document.getElementById('imp-json-box').value.trim();
+        if (!text) return this.toast('请先粘贴 JSON 内容');
+        this.importBatchJson(text);
+      });
+      document.getElementById('file-import-qjson').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          document.getElementById('imp-json-box').value = reader.result;
+          this.importBatchJson(reader.result);
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+      });
+      document.getElementById('btn-export-custom-q').addEventListener('click', () => {
+        const list = Object.values(this.state.customQuestions || {})
+          .filter((e) => e && e.active !== false && e.q)
+          .map((e) => e.q);
+        if (!list.length) return this.toast('暂无可导出的自定义题目');
+        const blob = new Blob([JSON.stringify(list, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `机械设计自定义题目_${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        this.toast(`已导出 ${list.length} 道自定义题目 JSON`);
+      });
+
+      document.querySelectorAll('#agent-prompt-tabs .seg-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+          document.querySelectorAll('#agent-prompt-tabs .seg-btn').forEach((x) => x.classList.remove('active'));
+          b.classList.add('active');
+          this.renderAgentPrompt(b.dataset.agent);
+        });
+      });
+      document.getElementById('btn-copy-agent-prompt').addEventListener('click', async () => {
+        const area = document.getElementById('agent-prompt-preview');
+        area.select();
+        try { await navigator.clipboard.writeText(area.value); } catch (e) {}
+        this.toast('已复制 AI Agent 提示词！');
+      });
+
+      // Persist Gist Token / ID immediately when typed (never lost on refresh or network switch)
+      document.getElementById('gist-token').addEventListener('change', (e) => {
+        this.syncCfg.gistToken = e.target.value.trim();
+        saveSyncCfg(this.syncCfg);
+        this.persistCfgToLocalServerIfAvailable();
+      });
+      document.getElementById('gist-id').addEventListener('change', (e) => {
+        this.syncCfg.gistId = e.target.value.trim();
+        saveSyncCfg(this.syncCfg);
+        this.persistCfgToLocalServerIfAvailable();
+      });
+      document.getElementById('btn-copy-cfg-link').addEventListener('click', async () => {
+        const token = (document.getElementById('gist-token').value || this.syncCfg.gistToken || '').trim();
+        const gistId = (document.getElementById('gist-id').value || this.syncCfg.gistId || '').trim();
+        if (!token) return this.toast('请先填写 GitHub Token');
+        const payload = JSON.stringify({ gistToken: token, gistId, gistAuto: this.syncCfg.gistAuto !== false });
+        const bytes = new TextEncoder().encode(payload);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const base = location.href.split('#')[0];
+        const link = `${base}#gist_cfg=${b64}`;
+        try { await navigator.clipboard.writeText(link); } catch (e) {}
+        this.toast('已复制专属配置书签链接（注意保密，切勿公开分享）', 3200);
+      });
+
       // Sync controls
       document.getElementById('btn-lan-sync').addEventListener('click', () => this.syncWithLan(false));
       document.getElementById('btn-gen-code').addEventListener('click', async () => {
@@ -1329,9 +2029,10 @@
           const remote = this.decodeSyncCode(document.getElementById('sync-code-box').value);
           this.state = mergeStates(this.state, remote);
           this.saveState(true);
+          this.refreshActiveViewAfterSync();
           msgEl.textContent = `✅ 智能合并成功！当前共收藏 ${this.getFavIds().length} 题，错题本 ${this.getWrongIds().length} 题。`;
           msgEl.className = 'sync-status-msg ok';
-          this.toast('跨设备数据合并完成！');
+          this.toast('多端数据合并完成！');
         } catch (err) {
           msgEl.textContent = `❌ 口令格式无效：${err.message}`;
           msgEl.className = 'sync-status-msg err';
@@ -1354,7 +2055,8 @@
             const remote = JSON.parse(reader.result);
             this.state = mergeStates(this.state, remote);
             this.saveState(true);
-            document.getElementById('code-sync-msg').textContent = `✅ 已从 ${file.name} 智能合并收藏夹与错题本！`;
+            this.refreshActiveViewAfterSync();
+            document.getElementById('code-sync-msg').textContent = `✅ 已从 ${file.name} 智能合并全部数据！`;
             document.getElementById('code-sync-msg').className = 'sync-status-msg ok';
             this.toast('备份文件合并成功！');
           } catch (err) {
@@ -1373,34 +2075,38 @@
           document.getElementById('cloud-webdav-form').classList.toggle('hidden', b.dataset.cloud !== 'webdav');
         });
       });
-      document.getElementById('btn-gist-sync').addEventListener('click', () => this.syncWithGist(false));
+      document.getElementById('btn-gist-sync').addEventListener('click', () => this.syncWithGist(false, 0));
       const chkGistAuto = document.getElementById('chk-gist-auto');
       if (chkGistAuto) {
         chkGistAuto.addEventListener('change', (e) => {
           this.syncCfg.gistAuto = e.target.checked;
           saveSyncCfg(this.syncCfg);
+          this.persistCfgToLocalServerIfAvailable();
         });
       }
       document.getElementById('btn-dav-sync').addEventListener('click', () => this.syncWithWebDAV());
 
       document.getElementById('btn-reset-progress').addEventListener('click', () => {
-        if (!confirm('确定清空已刷题进度？（收藏夹、错题本和笔记都会保留）')) return;
+        if (!confirm('确定清空已刷题进度？（收藏夹、错题本、笔记与导入题目都会保留）')) return;
         this.state.answered = {};
         this.saveState(true);
-        this.toast('刷题进度已清空');
+        this.refreshActiveViewAfterSync();
+        this.toast('答题进度已清空');
       });
       document.getElementById('btn-reset-all').addEventListener('click', () => {
-        if (!confirm('确定重置全部本地数据（包括收藏夹、错题本和笔记）？此操作不可撤销！')) return;
+        if (!confirm('确定重置全部本地数据（包括收藏夹、错题本、笔记与导入题目）？此操作不可撤销！')) return;
         this.state = emptyState();
         localStorage.removeItem(LAST_SESSION_KEY);
         this.saveState(false);
         this.applySettings();
+        this.refreshActiveViewAfterSync();
         this.toast('本地数据已全部重置');
       });
 
-      // Keyboard shortcuts (Windows desktop)
+      // Keyboard shortcuts
       document.addEventListener('keydown', (e) => {
         if (this.currentTab !== 'quiz') return;
+        if (!document.getElementById('issue-modal').classList.contains('hidden')) return;
         if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
         const key = e.key.toUpperCase();
         const mapNum = { '1': 'A', '2': 'B', '3': 'C', '4': 'D' };
@@ -1419,7 +2125,7 @@
         }
       });
 
-      // Touch swipe gestures on mobile (Android / HarmonyOS)
+      // Touch swipe gestures
       let touchStartX = 0, touchStartY = 0;
       const qCard = document.getElementById('q-card');
       qCard.addEventListener('touchstart', (e) => {
