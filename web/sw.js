@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mech-design-quiz-v6';
+const CACHE_NAME = 'mech-design-quiz-v7';
 const CORE_ASSETS = [
   './',
   './index.html',

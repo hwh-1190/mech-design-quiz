@@ -2186,9 +2186,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
         const key = e.key.toUpperCase();
         const mapNum = { '1': 'A', '2': 'B', '3': 'C', '4': 'D' };
-        if (['A', 'B', 'C', 'D'].includes(key)) {
-          this.chooseOption(key);
-        } else if (mapNum[key]) {
+        if (mapNum[key]) {
           this.chooseOption(mapNum[key]);
         } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
           document.getElementById('btn-next').click();
