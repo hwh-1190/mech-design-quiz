@@ -214,11 +214,27 @@ def rebuild_offline_html(qs):
     out = html
     out = out.replace('<link rel="manifest" href="./manifest.json" />', "")
     out = out.replace('<link rel="icon" type="image/svg+xml" href="./icon.svg" />', "")
-    out = out.replace('<link rel="stylesheet" href="./styles.css" />', f"<style>\n{css}\n</style>")
-    out = out.replace(
-        '<script src="./qrcode.js"></script>\n  <script src="./questions.js"></script>\n  <script src="./app.js"></script>',
-        f"<script>\n{qr_js}\n</script>\n<script>\n{img_map_js}\n</script>\n<script>\n{q_js}\n</script>\n<script>\n{app_js}\n</script>",
+    out, css_n = re.subn(
+        r'<link\s+rel="stylesheet"\s+href="\./styles\.css(?:\?[^"]*)?"\s*/?>',
+        lambda _m: f"<style>\n{css}\n</style>",
+        out,
+        count=1,
     )
+    out, js_n = re.subn(
+        r'<script\s+src="\./qrcode\.js(?:\?[^"]*)?"></script>\s*'
+        r'<script\s+src="\./questions\.js(?:\?[^"]*)?"></script>\s*'
+        r'<script\s+src="\./app\.js(?:\?[^"]*)?"></script>',
+        lambda _m: (
+            f"<script>\n{qr_js}\n</script>\n"
+            f"<script>\n{img_map_js}\n</script>\n"
+            f"<script>\n{q_js}\n</script>\n"
+            f"<script>\n{app_js}\n</script>"
+        ),
+        out,
+        count=1,
+    )
+    if css_n != 1 or js_n != 1:
+        raise RuntimeError(f"离线 HTML 模板替换失败 (css_n={css_n}, js_n={js_n})")
 
     OFFLINE_HTML.write_text(out, encoding="utf-8")
     size_mb = OFFLINE_HTML.stat().st_size / (1024 * 1024)

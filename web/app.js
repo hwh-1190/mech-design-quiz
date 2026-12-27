@@ -8,6 +8,7 @@
   const SYNC_CFG_KEY = 'mech_quiz_sync_cfg_v1';
   const LAST_SESSION_KEY = 'mech_quiz_last_session_v1';
   const GITHUB_REPO = 'hwh-1190/mech-design-quiz';
+  const ASSET_VERSION = 'v10';
 
   const CHAPTERS = [
     '总论与疲劳强度',
@@ -277,7 +278,9 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
 
     registerSW() {
       if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-        navigator.serviceWorker.register('./sw.js').catch(() => {});
+        navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+          .then((reg) => { reg.update().catch(() => {}); })
+          .catch(() => {});
       }
     },
 
@@ -660,7 +663,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
           .map((src) => {
             const fullSrc = src.startsWith('data:') || src.startsWith('http')
               ? src
-              : ((window.QUIZ_IMAGE_MAP && window.QUIZ_IMAGE_MAP[src]) || `./assets/images/${src}`);
+              : ((window.QUIZ_IMAGE_MAP && window.QUIZ_IMAGE_MAP[src]) || `./assets/images/${src}?v=${ASSET_VERSION}`);
             return `<img src="${fullSrc}" alt="题目配图" loading="lazy" />`;
           })
           .join('');
