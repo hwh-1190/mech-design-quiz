@@ -1,11 +1,11 @@
-const CACHE_NAME = 'mech-design-quiz-v14';
+const CACHE_NAME = 'mech-design-quiz-v15';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=14',
-  './app.js?v=14',
-  './questions.js?v=14',
-  './qrcode.js?v=14',
+  './styles.css?v=15',
+  './app.js?v=15',
+  './questions.js?v=15',
+  './qrcode.js?v=15',
   './manifest.json',
   './icon.svg'
 ];

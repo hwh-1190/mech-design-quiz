@@ -8,7 +8,7 @@
   const SYNC_CFG_KEY = 'mech_quiz_sync_cfg_v1';
   const LAST_SESSION_KEY = 'mech_quiz_last_session_v1';
   const GITHUB_REPO = 'hwh-1190/mech-design-quiz';
-  const ASSET_VERSION = 'v14';
+  const ASSET_VERSION = 'v15';
 
   const CHAPTERS = [
     '总论与疲劳强度',
