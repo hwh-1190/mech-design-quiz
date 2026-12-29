@@ -8,7 +8,7 @@
   const SYNC_CFG_KEY = 'mech_quiz_sync_cfg_v1';
   const LAST_SESSION_KEY = 'mech_quiz_last_session_v1';
   const GITHUB_REPO = 'hwh-1190/mech-design-quiz';
-  const ASSET_VERSION = 'v15';
+  const ASSET_VERSION = 'v16';
 
   const CHAPTERS = [
     '总论与疲劳强度',
@@ -241,6 +241,8 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       title: '',
       mode: 'practice', // 'practice' | 'recite' | 'exam'
       ids: [],
+      examItems: [],    // used ONLY when mode === 'exam' (merges composite big questions)
+      activeGroupSubIdx: 0,
       index: 0,
       examChoices: {},  // used for active mock exam before submit
       redoing: {},      // qid -> true when user clicks "重做本题" in practice mode
@@ -248,6 +250,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       timerHandle: null,
       startTime: 0,
     },
+    issueTargetQ: null,
 
     async init() {
       this.rebuildQuestionIndex();
@@ -521,10 +524,14 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         }
         const pct = list.length ? Math.round((done / list.length) * 100) : 0;
         const acc = done ? Math.round((ok / done) * 100) : 0;
+        const adaptedCnt = list.filter((q) => !!q.adaptedFrom).length;
+        const aiTag = adaptedCnt === list.length && list.length > 0
+          ? `<span class="tag adapted" style="font-size:0.7rem;padding:1px 6px">🤖 AI改编</span>`
+          : '';
         cards.push(`
           <div class="bank-card" data-group-type="${groupBy}" data-group-name="${this.esc(name)}">
             <div class="bank-card-top">
-              <div class="bank-title">${this.esc(name)}</div>
+              <div class="bank-title">${this.esc(name)} ${aiTag}</div>
               <span class="bank-badge">${list.length} 题</span>
             </div>
             <div class="mini-bar"><div class="mini-bar-fill" style="width:${pct}%"></div></div>
@@ -554,19 +561,162 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       });
     },
 
+    // ---------------- Mock Exam Paper Builder (Composite Big Questions ONLY in Exam Mode) ----------------
+    resolveImgSrc(src) {
+      if (!src) return '';
+      if (src.startsWith('data:') || src.startsWith('http')) return src;
+      return (window.QUIZ_IMAGE_MAP && window.QUIZ_IMAGE_MAP[src]) || `./assets/images/${src}?v=${ASSET_VERSION}`;
+    },
+
+    buildMockExamPaper(targetTotal = 45, desiredBigGroups = 3) {
+      // 1. Collect all composite big-question groups in exact original order
+      const groupMap = new Map();
+      for (const q of this.questions) {
+        if (!q.groupId) continue;
+        if (!groupMap.has(q.groupId)) {
+          groupMap.set(q.groupId, {
+            groupId: q.groupId,
+            groupTopic: q.groupTopic || q.chapter || '综合大题',
+            groupDedupKey: q.groupDedupKey || q.groupId,
+            source: q.source,
+            groupBg: q.groupBg || '',
+            questions: [],
+          });
+        }
+        groupMap.get(q.groupId).questions.push(q);
+      }
+
+      const validGroups = Array.from(groupMap.values()).filter((g) => g.questions.length >= 2);
+      // Group by distinct knowledge topic
+      const byTopic = new Map();
+      for (const g of validGroups) {
+        if (!byTopic.has(g.groupTopic)) byTopic.set(g.groupTopic, []);
+        byTopic.get(g.groupTopic).push(g);
+      }
+
+      // 2. Always pick >= 2 (default 3) composite big questions from STRICTLY DIFFERENT topics
+      const topicKeys = this.shuffle(Array.from(byTopic.keys()));
+      const pickCount = Math.min(Math.max(2, desiredBigGroups), topicKeys.length);
+      const chosenGroups = [];
+      const usedDedupKeys = new Set();
+
+      for (const topic of topicKeys) {
+        if (chosenGroups.length >= pickCount) break;
+        const candidates = this.shuffle(byTopic.get(topic)).filter((g) => !usedDedupKeys.has(g.groupDedupKey));
+        if (!candidates.length) continue;
+        const picked = candidates[0];
+        usedDedupKeys.add(picked.groupDedupKey);
+        chosenGroups.push(picked);
+      }
+
+      const bigSubTotal = chosenGroups.reduce((acc, g) => acc + g.questions.length, 0);
+
+      // 3. Pick deduplicated standalone single questions (NEVER pulling orphan sub-questions from groups!)
+      const standalonePool = this.getActiveQuestions(false).filter((q) => !q.groupId);
+      const singleNeed = Math.max(0, targetTotal - bigSubTotal);
+      const chosenSingles = this.shuffle(standalonePool).slice(0, singleNeed);
+
+      // 4. Assemble examItems: standalone singles first, then composite big questions (sub-questions in original order)
+      const examItems = [];
+      const flatIds = [];
+      let cursor = 1;
+
+      for (const q of chosenSingles) {
+        examItems.push({
+          type: 'single',
+          ids: [q.id],
+          qNumStart: cursor,
+          qNumEnd: cursor,
+        });
+        flatIds.push(q.id);
+        cursor++;
+      }
+
+      chosenGroups.forEach((g, idx) => {
+        const subQs = g.questions;
+        const subIds = subQs.map((q) => q.id);
+        // Shared images = intersection of images present across all sub-questions in the group
+        let sharedImgs = Array.isArray(subQs[0].images) ? [...subQs[0].images] : [];
+        for (let i = 1; i < subQs.length; i++) {
+          const curImgs = Array.isArray(subQs[i].images) ? subQs[i].images : [];
+          sharedImgs = sharedImgs.filter((im) => curImgs.includes(im));
+        }
+        const adaptedTypes = [...new Set(subQs.map((q) => q.adaptedFrom).filter(Boolean))];
+        const qNumStart = cursor;
+        const qNumEnd = cursor + subIds.length - 1;
+        examItems.push({
+          type: 'group',
+          bigIndex: idx + 1,
+          groupId: g.groupId,
+          groupTopic: g.groupTopic,
+          groupDedupKey: g.groupDedupKey,
+          source: g.source,
+          groupBg: g.groupBg || (subQs[0].stem || '').split('\n')[0],
+          groupImages: sharedImgs,
+          adaptedFrom: adaptedTypes.length ? adaptedTypes.join(' / ') : '',
+          ids: subIds,
+          qNumStart,
+          qNumEnd,
+        });
+        flatIds.push(...subIds);
+        cursor = qNumEnd + 1;
+      });
+
+      return {
+        title: `模拟考试（${flatIds.length}题 · 含${chosenGroups.length}道大题）`,
+        ids: flatIds,
+        examItems,
+        bigGroups: chosenGroups,
+      };
+    },
+
+    startMockExam() {
+      const paper = this.buildMockExamPaper(45, 3);
+      if (!paper.ids.length) {
+        this.toast('题库为空，无法生成模拟试卷');
+        return;
+      }
+      const topics = paper.bigGroups.map((g) => g.groupTopic).join('、');
+      this.startQuiz({
+        title: paper.title,
+        mode: 'exam',
+        ids: paper.ids,
+        examItems: paper.examItems,
+      });
+      this.toast(`已组卷：含 ${paper.bigGroups.length} 道不同知识点大题（${topics}）`, 3200);
+    },
+
     // ---------------- Quiz Engine ----------------
-    startQuiz({ title, mode = 'practice', ids, startIndex = 0 }) {
+    startQuiz({ title, mode = 'practice', ids, startIndex = 0, examItems = null }) {
       const validIds = (ids || []).filter((id) => this.qById.has(id));
       if (!validIds.length) {
         this.toast('没有可练习的题目');
         return;
       }
       this.stopTimer();
+
+      let finalExamItems = [];
+      if (mode === 'exam') {
+        if (Array.isArray(examItems) && examItems.length) {
+          finalExamItems = examItems;
+        } else {
+          finalExamItems = validIds.map((id, i) => ({
+            type: 'single',
+            ids: [id],
+            qNumStart: i + 1,
+            qNumEnd: i + 1,
+          }));
+        }
+      }
+
+      const maxIdx = mode === 'exam' ? finalExamItems.length - 1 : validIds.length - 1;
       this.session = {
         title,
         mode,
         ids: validIds,
-        index: Math.max(0, Math.min(startIndex, validIds.length - 1)),
+        examItems: finalExamItems,
+        activeGroupSubIdx: 0,
+        index: Math.max(0, Math.min(startIndex, maxIdx)),
         examChoices: {},
         redoing: {},
         examSubmitted: false,
@@ -592,12 +742,26 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         timerEl.classList.add('hidden');
       }
 
-      const badgeMap = { practice: '刷题模式', recite: '背题模式', exam: '模拟考试' };
+      const bigCnt = mode === 'exam' ? finalExamItems.filter((it) => it.type === 'group').length : 0;
+      const badgeMap = {
+        practice: '刷题模式',
+        recite: '背题模式',
+        exam: bigCnt ? `模拟考试 · ${bigCnt}道大题` : '模拟考试',
+      };
       document.getElementById('quiz-mode-badge').textContent = badgeMap[mode] || '刷题';
 
       this.switchTab('quiz');
       this.renderQuestion();
       this.renderSheet();
+    },
+
+    getSessionItemCount() {
+      return this.session.mode === 'exam' ? this.session.examItems.length : this.session.ids.length;
+    },
+
+    currentExamItem() {
+      if (this.session.mode !== 'exam') return null;
+      return this.session.examItems[this.session.index] || null;
     },
 
     startTimer() {
@@ -620,6 +784,15 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     },
 
     currentQuestion() {
+      if (this.session.mode === 'exam') {
+        const it = this.currentExamItem();
+        if (!it || !it.ids || !it.ids.length) return null;
+        if (it.type === 'group') {
+          const subIdx = Math.max(0, Math.min(this.session.activeGroupSubIdx || 0, it.ids.length - 1));
+          return this.qById.get(it.ids[subIdx]);
+        }
+        return this.qById.get(it.ids[0]);
+      }
       return this.qById.get(this.session.ids[this.session.index]);
     },
 
@@ -632,17 +805,221 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       return String(q.stem || '').trim();
     },
 
+    bindLightboxImages(container) {
+      if (!container) return;
+      container.querySelectorAll('img').forEach((im) => {
+        im.addEventListener('click', () => {
+          document.getElementById('lightbox-img').src = im.src;
+          document.getElementById('lightbox').classList.remove('hidden');
+        });
+      });
+    },
+
+    renderCompositeExamGroup(item) {
+      const idx = this.session.index;
+      const totalItems = this.session.examItems.length;
+      const totalSubs = this.session.ids.length;
+
+      document.getElementById('quiz-counter').textContent = `大题 ${item.bigIndex}（第 ${item.qNumStart}~${item.qNumEnd} 题 / 共 ${totalSubs} 题）`;
+      document.getElementById('quiz-progress-fill').style.width = `${(item.qNumEnd / totalSubs) * 100}%`;
+
+      // Hide single-question elements & single-question mid-footer actions
+      document.getElementById('q-meta').classList.add('hidden');
+      document.getElementById('q-adapted-banner').classList.add('hidden');
+      document.getElementById('q-stem').classList.add('hidden');
+      document.getElementById('q-images').classList.add('hidden');
+      document.getElementById('q-options').classList.add('hidden');
+      document.getElementById('q-explain').classList.add('hidden');
+      const midAct = document.querySelector('.quiz-mid-actions');
+      if (midAct) midAct.classList.add('hidden');
+
+      const grpBody = document.getElementById('q-group-body');
+      grpBody.classList.remove('hidden');
+
+      const sharedImgsHtml = (item.groupImages && item.groupImages.length)
+        ? `<div class="q-images">${item.groupImages.map((src) => `<img src="${this.resolveImgSrc(src)}" alt="大题共用配图" loading="lazy" />`).join('')}</div>`
+        : '';
+
+      const adaptedBannerHtml = item.adaptedFrom
+        ? `<div class="ai-adapted-banner">🤖 AI 改编提示：本组大题由 AI 依据原资料中的「${this.esc(item.adaptedFrom)}」改编为选择题（选项由 AI 设计），答案与解析已对照《机械设计》教材核实。</div>`
+        : '';
+
+      const subItemsHtml = item.ids.map((qid, k) => {
+        const q = this.qById.get(qid);
+        if (!q) return '';
+        const userChoice = this.session.examChoices[qid] || null;
+        const submitted = this.session.examSubmitted;
+        const optKeys = Object.keys(q.options || {});
+        const extraImgs = (q.images || []).filter((im) => !(item.groupImages || []).includes(im));
+        const extraImgsHtml = extraImgs.length
+          ? `<div class="q-images">${extraImgs.map((src) => `<img src="${this.resolveImgSrc(src)}" alt="小题配图" loading="lazy" />`).join('')}</div>`
+          : '';
+        const optsHtml = optKeys.map((optK) => {
+          let cls = 'opt-btn';
+          if (submitted) {
+            cls += ' locked';
+            if (optK === q.answer) cls += ' correct';
+            else if (optK === userChoice && userChoice !== q.answer) cls += ' wrong';
+          } else if (optK === userChoice) {
+            cls += ' selected';
+          }
+          const optText = q.options[optK] || `选项 ${optK}（见配图）`;
+          return `<button class="${cls}" data-qid="${qid}" data-subidx="${k}" data-opt="${optK}"><span class="opt-key">${optK}</span><span>${this.esc(optText)}</span></button>`;
+        }).join('');
+
+        let explainHtml = '';
+        if (submitted) {
+          let vTxt = '⚪ 未作答';
+          let vCls = 'verdict info';
+          if (userChoice === q.answer) {
+            vTxt = '✅ 回答正确！';
+            vCls = 'verdict ok';
+          } else if (userChoice) {
+            vTxt = `❌ 回答错误（你选了 ${userChoice}）`;
+            vCls = 'verdict err';
+          }
+          explainHtml = `
+            <div class="sub-q-explain">
+              <div class="explain-header">
+                <span class="${vCls}">${vTxt}</span>
+                <span class="correct-ans">正确答案：<strong>${this.esc(q.answer)}</strong></span>
+              </div>
+              <div class="explain-body">${this.esc(q.explanation || '（参考教材《机械设计》对应章节知识点）')}</div>
+            </div>
+          `;
+        }
+
+        const fav = this.isFav(qid);
+        const wrg = this.isWrong(qid);
+        const subPrompt = q.subStem || q.stem;
+        return `
+          <div class="sub-q-item${k === this.session.activeGroupSubIdx ? ' sub-active' : ''}" data-subidx="${k}" data-qid="${qid}">
+            <div class="sub-q-head">
+              <span class="sub-q-num">（${k + 1}）第 ${item.qNumStart + k} 题${q.adaptedFrom && !item.adaptedFrom ? ` · 🤖 AI改编自${this.esc(q.adaptedFrom)}` : ''}</span>
+              <div class="sub-q-actions">
+                <button class="sub-act-btn sub-fav-btn${fav ? ' active-fav' : ''}" data-qid="${qid}" title="收藏此小题">${fav ? '★ 已收藏' : '☆ 收藏'}</button>
+                <button class="sub-act-btn sub-wrg-btn${wrg ? ' active-wrong' : ''}" data-qid="${qid}" title="加入/移出错题本">${wrg ? '📕 移出错题' : '📕 错题本'}</button>
+                <button class="sub-act-btn sub-iss-btn" data-qid="${qid}" title="纠错反馈">🛠 纠错</button>
+              </div>
+            </div>
+            <div class="sub-q-stem">${this.esc(subPrompt)}</div>
+            ${extraImgsHtml}
+            <div class="q-options">${optsHtml}</div>
+            ${explainHtml}
+          </div>
+        `;
+      }).join('');
+
+      grpBody.innerHTML = `
+        <div class="group-header-meta">
+          <span class="tag big-q">📋 综合大题 ${item.bigIndex} · 共 ${item.ids.length} 小题</span>
+          <span class="tag chapter">知识点：${this.esc(item.groupTopic)}</span>
+          <span class="tag source">${this.esc(item.source)}</span>
+          ${item.adaptedFrom ? `<span class="tag adapted">🤖 AI改编自${this.esc(item.adaptedFrom)}</span>` : ''}
+        </div>
+        ${adaptedBannerHtml}
+        <div class="group-bg-box">${this.esc(item.groupBg)}</div>
+        ${sharedImgsHtml}
+        <div class="group-sublist">${subItemsHtml}</div>
+      `;
+
+      this.bindLightboxImages(grpBody);
+
+      grpBody.querySelectorAll('.opt-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (this.session.examSubmitted) return;
+          const qid = btn.dataset.qid;
+          const opt = btn.dataset.opt;
+          const subIdx = Number(btn.dataset.subidx);
+          this.session.examChoices[qid] = opt;
+          this.session.activeGroupSubIdx = subIdx;
+          // Update visual selection in-place to keep scroll smooth
+          const subBox = btn.closest('.sub-q-item');
+          if (subBox) {
+            subBox.querySelectorAll('.opt-btn').forEach((b) => {
+              b.classList.toggle('selected', b.dataset.opt === opt);
+            });
+          }
+          grpBody.querySelectorAll('.sub-q-item').forEach((box, bi) => {
+            box.classList.toggle('sub-active', bi === subIdx);
+          });
+          this.renderSheet();
+        });
+      });
+
+      grpBody.querySelectorAll('.sub-fav-btn').forEach((btn) => {
+        btn.addEventListener('click', () => this.toggleFavorite(btn.dataset.qid));
+      });
+      grpBody.querySelectorAll('.sub-wrg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => this.toggleWrongBook(btn.dataset.qid));
+      });
+      grpBody.querySelectorAll('.sub-iss-btn').forEach((btn) => {
+        btn.addEventListener('click', () => this.openIssueModal(this.qById.get(btn.dataset.qid)));
+      });
+
+      document.getElementById('btn-prev').disabled = idx === 0;
+      document.getElementById('btn-next').textContent = idx === totalItems - 1
+        ? (!this.session.examSubmitted ? '交卷 →' : '完成')
+        : '下一大题 →';
+
+      this.updateSheetHighlight();
+    },
+
     renderQuestion() {
+      const isExam = this.session.mode === 'exam';
+      const curItem = isExam ? this.currentExamItem() : null;
+
+      // Composite Big-Question Card (STRICTLY Mock Exam mode only!)
+      if (isExam && curItem && curItem.type === 'group') {
+        this.renderCompositeExamGroup(curItem);
+        return;
+      }
+
+      // Restore single-question card visibility
+      const grpBody = document.getElementById('q-group-body');
+      if (grpBody) {
+        grpBody.classList.add('hidden');
+        grpBody.innerHTML = '';
+      }
+      document.getElementById('q-meta').classList.remove('hidden');
+      document.getElementById('q-stem').classList.remove('hidden');
+      document.getElementById('q-options').classList.remove('hidden');
+      const midAct = document.querySelector('.quiz-mid-actions');
+      if (midAct) midAct.classList.remove('hidden');
+
       const q = this.currentQuestion();
       if (!q) return;
 
       const idx = this.session.index;
-      const total = this.session.ids.length;
-      document.getElementById('quiz-counter').textContent = `${idx + 1} / ${total}`;
-      document.getElementById('quiz-progress-fill').style.width = `${((idx + 1) / total) * 100}%`;
+      const totalItems = this.getSessionItemCount();
+      if (isExam && curItem) {
+        const totalSubs = this.session.ids.length;
+        document.getElementById('quiz-counter').textContent = `第 ${curItem.qNumStart} 题 / 共 ${totalSubs} 题`;
+        document.getElementById('quiz-progress-fill').style.width = `${(curItem.qNumEnd / totalSubs) * 100}%`;
+      } else {
+        document.getElementById('quiz-counter').textContent = `${idx + 1} / ${totalItems}`;
+        document.getElementById('quiz-progress-fill').style.width = `${((idx + 1) / totalItems) * 100}%`;
+      }
 
       document.getElementById('q-source').textContent = `${q.source} · 第${q.num}题`;
       document.getElementById('q-chapter').textContent = q.chapter || '机械设计';
+
+      // AI-adapted notice badge & banner
+      const adaptedTag = document.getElementById('q-adapted-tag');
+      const adaptedBanner = document.getElementById('q-adapted-banner');
+      if (q.adaptedFrom) {
+        if (adaptedTag) {
+          adaptedTag.textContent = `🤖 AI改编自${q.adaptedFrom}`;
+          adaptedTag.classList.remove('hidden');
+        }
+        if (adaptedBanner) {
+          adaptedBanner.textContent = `🤖 AI 改编提示：本题由 AI 依据原资料中的「${q.adaptedFrom}」改编为选择题（选项由 AI 设计），答案与解析已对照《机械设计》教材核实。`;
+          adaptedBanner.classList.remove('hidden');
+        }
+      } else {
+        if (adaptedTag) adaptedTag.classList.add('hidden');
+        if (adaptedBanner) adaptedBanner.classList.add('hidden');
+      }
 
       const wb = this.state.wrongBook[q.id];
       const wrongBadge = document.getElementById('q-wrong-cnt');
@@ -660,19 +1037,9 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       const imgWrap = document.getElementById('q-images');
       if (q.images && q.images.length) {
         imgWrap.innerHTML = q.images
-          .map((src) => {
-            const fullSrc = src.startsWith('data:') || src.startsWith('http')
-              ? src
-              : ((window.QUIZ_IMAGE_MAP && window.QUIZ_IMAGE_MAP[src]) || `./assets/images/${src}?v=${ASSET_VERSION}`);
-            return `<img src="${fullSrc}" alt="题目配图" loading="lazy" />`;
-          })
+          .map((src) => `<img src="${this.resolveImgSrc(src)}" alt="题目配图" loading="lazy" />`)
           .join('');
-        imgWrap.querySelectorAll('img').forEach((im) => {
-          im.addEventListener('click', () => {
-            document.getElementById('lightbox-img').src = im.src;
-            document.getElementById('lightbox').classList.remove('hidden');
-          });
-        });
+        this.bindLightboxImages(imgWrap);
         imgWrap.classList.remove('hidden');
       } else {
         imgWrap.innerHTML = '';
@@ -680,7 +1047,6 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       }
 
       // Determine user choice & reveal state — unified with synced this.state.answered!
-      const isExam = this.session.mode === 'exam';
       const isRecite = this.session.mode === 'recite';
       const isRedoing = !!this.session.redoing[q.id];
       let userChoice = null;
@@ -763,7 +1129,10 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       document.getElementById('wrong-text').textContent = wrg ? '移出错题' : '加错题本';
 
       document.getElementById('btn-prev').disabled = idx === 0;
-      document.getElementById('btn-next').textContent = idx === total - 1 ? (isExam && !this.session.examSubmitted ? '交卷 →' : '完成') : '下一题 →';
+      const nextIsGroup = isExam && this.session.examItems[idx + 1]?.type === 'group';
+      document.getElementById('btn-next').textContent = idx === totalItems - 1
+        ? (isExam && !this.session.examSubmitted ? '交卷 →' : '完成')
+        : (nextIsGroup ? '进入大题 →' : '下一题 →');
 
       if (!isExam) {
         try {
@@ -779,16 +1148,33 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     },
 
     chooseOption(choice) {
-      const q = this.currentQuestion();
-      if (!q) return;
-
       if (this.session.mode === 'exam') {
         if (this.session.examSubmitted) return;
+        const curItem = this.currentExamItem();
+        if (!curItem) return;
+        if (curItem.type === 'group') {
+          const subIdx = Math.max(0, Math.min(this.session.activeGroupSubIdx || 0, curItem.ids.length - 1));
+          const qid = curItem.ids[subIdx];
+          const q = this.qById.get(qid);
+          if (!q || !q.options || !q.options[choice]) return;
+          this.session.examChoices[qid] = choice;
+          if (subIdx < curItem.ids.length - 1) {
+            this.session.activeGroupSubIdx = subIdx + 1;
+          }
+          this.renderQuestion();
+          this.renderSheet();
+          return;
+        }
+        const q = this.currentQuestion();
+        if (!q || !q.options || !q.options[choice]) return;
         this.session.examChoices[q.id] = choice;
         this.renderQuestion();
         this.renderSheet();
         return;
       }
+
+      const q = this.currentQuestion();
+      if (!q || !q.options || !q.options[choice]) return;
 
       if (this.session.mode === 'recite') return;
       const alreadyAnswered = !this.session.redoing[q.id] && !!this.state.answered[q.id]?.choice;
@@ -883,10 +1269,91 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     },
 
     // Unified Answer Sheet: syncs answered status across ALL devices!
+    // In Mock Exam mode, renders standalone cells + grouped composite big-question cards.
     renderSheet() {
       const grid = document.getElementById('sheet-grid');
       if (!grid) return;
       const isExam = this.session.mode === 'exam';
+
+      if (isExam) {
+        const htmlParts = [];
+        let addedGroupHeader = false;
+        const hasGroups = this.session.examItems.some((it) => it.type === 'group');
+        const hasSingles = this.session.examItems.some((it) => it.type === 'single');
+        if (hasSingles && hasGroups) {
+          htmlParts.push('<div class="sheet-section-title">一、单项选择</div>');
+        }
+
+        this.session.examItems.forEach((it, i) => {
+          if (it.type === 'group') {
+            if (!addedGroupHeader) {
+              htmlParts.push('<div class="sheet-section-title">二、综合大题（合并同题干与配图）</div>');
+              addedGroupHeader = true;
+            }
+            const answeredCnt = it.ids.filter((id) => !!this.session.examChoices[id]).length;
+            const okCnt = it.ids.filter((id) => {
+              const q = this.qById.get(id);
+              return q && this.session.examChoices[id] === q.answer;
+            }).length;
+            let cls = 'sheet-group-cell';
+            if (i === this.session.index) cls += ' cur';
+            if (this.session.examSubmitted) {
+              cls += okCnt === it.ids.length ? ' ok' : ' err';
+            } else if (answeredCnt === it.ids.length) {
+              cls += ' answered';
+            }
+            const dots = it.ids.map((id, k) => {
+              const q = this.qById.get(id);
+              const ch = this.session.examChoices[id];
+              let dCls = 'sheet-sub-dot';
+              if (this.session.examSubmitted) {
+                dCls += q && ch === q.answer ? ' ok' : ' err';
+              } else if (ch) {
+                dCls += ' answered';
+              }
+              return `<span class="${dCls}">${it.qNumStart + k}</span>`;
+            }).join('');
+            const progLabel = this.session.examSubmitted
+              ? `对 ${okCnt}/${it.ids.length}`
+              : `${answeredCnt}/${it.ids.length}`;
+            htmlParts.push(`
+              <button class="${cls}" data-idx="${i}">
+                <div class="sheet-group-top">
+                  <span>📋 大题${it.bigIndex} · ${this.esc(it.groupTopic)}</span>
+                  <span>${progLabel}</span>
+                </div>
+                <div class="sheet-group-dots">${dots}</div>
+              </button>
+            `);
+          } else {
+            const id = it.ids[0];
+            const q = this.qById.get(id);
+            if (!q) return;
+            let cls = 'sheet-cell';
+            if (i === this.session.index) cls += ' cur';
+            if (this.isFav(id)) cls += ' fav';
+            const ch = this.session.examChoices[id];
+            if (ch) {
+              if (!this.session.examSubmitted) cls += ' answered';
+              else cls += ch === q.answer ? ' ok' : ' err';
+            }
+            htmlParts.push(`<button class="${cls}" data-idx="${i}">${it.qNumStart}</button>`);
+          }
+        });
+
+        grid.innerHTML = htmlParts.join('');
+        grid.querySelectorAll('.sheet-cell, .sheet-group-cell').forEach((cell) => {
+          cell.addEventListener('click', () => {
+            this.session.index = Number(cell.dataset.idx);
+            this.session.activeGroupSubIdx = 0;
+            this.renderQuestion();
+            document.getElementById('sheet-panel').classList.remove('open');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          });
+        });
+        return;
+      }
+
       grid.innerHTML = this.session.ids
         .map((id, i) => {
           const q = this.qById.get(id);
@@ -894,17 +1361,9 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
           let cls = 'sheet-cell';
           if (i === this.session.index) cls += ' cur';
           if (this.isFav(id)) cls += ' fav';
-          if (isExam) {
-            const ch = this.session.examChoices[id];
-            if (ch) {
-              if (!this.session.examSubmitted) cls += ' answered';
-              else cls += ch === q.answer ? ' ok' : ' err';
-            }
-          } else {
-            const ansRec = this.state.answered[id];
-            if (ansRec && ansRec.choice) {
-              cls += ansRec.correct ? ' ok' : ' err';
-            }
+          const ansRec = this.state.answered[id];
+          if (ansRec && ansRec.choice) {
+            cls += ansRec.correct ? ' ok' : ' err';
           }
           return `<button class="${cls}" data-idx="${i}">${i + 1}</button>`;
         })
@@ -919,11 +1378,19 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     },
 
     updateSheetHighlight() {
-      const cells = document.querySelectorAll('#sheet-grid .sheet-cell');
-      cells.forEach((c, i) => {
-        c.classList.toggle('cur', i === this.session.index);
-        const id = this.session.ids[i];
-        c.classList.toggle('fav', this.isFav(id));
+      const cells = document.querySelectorAll('#sheet-grid .sheet-cell, #sheet-grid .sheet-group-cell');
+      cells.forEach((c) => {
+        const idx = Number(c.dataset.idx);
+        c.classList.toggle('cur', idx === this.session.index);
+        if (this.session.mode !== 'exam') {
+          const id = this.session.ids[idx];
+          c.classList.toggle('fav', this.isFav(id));
+        } else {
+          const it = this.session.examItems[idx];
+          if (it && it.type === 'single') {
+            c.classList.toggle('fav', this.isFav(it.ids[0]));
+          }
+        }
       });
     },
 
@@ -953,10 +1420,11 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     },
 
     // ---------------- Question Error Reporting (GitHub Issue) ----------------
-    openIssueModal() {
-      const q = this.currentQuestion();
+    openIssueModal(targetQ = null) {
+      const q = targetQ || this.currentQuestion();
       if (!q) return;
-      const preview = `[${q.id}] ${q.source} · 第${q.num}题（${q.chapter}）\n当前答案：${q.answer}\n${this.getFullStem(q)}`;
+      this.issueTargetQ = q;
+      const preview = `[${q.id}] ${q.source} · 第${q.num}题（${q.chapter}）${q.adaptedFrom ? ` [AI改编自${q.adaptedFrom}]` : ''}\n当前答案：${q.answer}\n${this.getFullStem(q)}`;
       document.getElementById('issue-q-preview').textContent = preview;
       document.getElementById('issue-type').value = '答案有误';
       document.getElementById('issue-suggest-ans').value = '';
@@ -968,7 +1436,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     },
 
     async submitIssueReport() {
-      const q = this.currentQuestion();
+      const q = this.issueTargetQ || this.currentQuestion();
       if (!q) return;
       const type = document.getElementById('issue-type').value;
       const suggest = document.getElementById('issue-suggest-ans').value;
@@ -990,6 +1458,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         `- **题目 ID**：\`${q.id}\``,
         `- **来源**：${q.source} · 第 ${q.num} 题`,
         `- **章节**：${q.chapter}`,
+        q.adaptedFrom ? `- **AI 改编原题型**：${q.adaptedFrom}` : null,
         `- **当前系统答案**：\`${q.answer}\``,
         `- **问题类型**：${type}`,
         suggest ? `- **建议正确答案**：\`${suggest}\`` : null,
@@ -1275,6 +1744,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
                 <div>
                   <span class="tag chapter">${this.esc(q.chapter)}</span>
                   <span class="tag source">${this.esc(q.source)} #${q.num}</span>
+                  ${q.adaptedFrom ? `<span class="tag adapted">🤖 AI改编自${this.esc(q.adaptedFrom)}</span>` : ''}
                   ${wb && wb.active ? `<span class="tag wrong-cnt">错 ${wb.count || 1} 次</span>` : ''}
                 </div>
                 <div>
@@ -1821,8 +2291,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       });
 
       document.getElementById('btn-mock').addEventListener('click', () => {
-        const ids = this.shuffle(this.getActiveQuestions(false).map((q) => q.id)).slice(0, 45);
-        this.startQuiz({ title: '模拟考试（45题）', mode: 'exam', ids });
+        this.startMockExam();
       });
 
       document.getElementById('btn-recite-all').addEventListener('click', () => {
@@ -1849,13 +2318,18 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       document.getElementById('btn-prev').addEventListener('click', () => {
         if (this.session.index > 0) {
           this.session.index--;
+          this.session.activeGroupSubIdx = 0;
           this.renderQuestion();
+          window.scrollTo({ top: 0, behavior: 'instant' });
         }
       });
       document.getElementById('btn-next').addEventListener('click', () => {
-        if (this.session.index < this.session.ids.length - 1) {
+        const totalItems = this.getSessionItemCount();
+        if (this.session.index < totalItems - 1) {
           this.session.index++;
+          this.session.activeGroupSubIdx = 0;
           this.renderQuestion();
+          window.scrollTo({ top: 0, behavior: 'instant' });
         } else if (this.session.mode === 'exam' && !this.session.examSubmitted) {
           this.submitExam();
         } else {
@@ -1877,6 +2351,10 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         if (q) this.toggleWrongBook(q.id);
       });
       document.getElementById('btn-show-exp').addEventListener('click', () => {
+        if (this.currentExamItem()?.type === 'group') {
+          if (!this.session.examSubmitted) this.toast('模拟考试交卷后将自动显示大题各小题解析');
+          return;
+        }
         const expEl = document.getElementById('q-explain');
         if (expEl.classList.contains('hidden')) {
           const q = this.currentQuestion();

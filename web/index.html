@@ -9,7 +9,7 @@
   <title>机械设计 · 在线刷题助手</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=15" />
+  <link rel="stylesheet" href="./styles.css?v=16" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -89,7 +89,7 @@
             <div class="hero-actions">
               <button class="btn primary" id="btn-continue">▶ 继续刷题</button>
               <button class="btn secondary" id="btn-random">🎲 随机刷题</button>
-              <button class="btn accent" id="btn-mock">📝 模拟考试(45题)</button>
+              <button class="btn accent" id="btn-mock" title="自动组卷：含单选小题与 3 道不同知识点综合大题（共约45小题）">📝 模拟考试(45题)</button>
               <button class="btn ghost" id="btn-recite-all">📖 背题模式</button>
             </div>
             <div class="hero-sub-actions">
@@ -138,18 +138,24 @@
 
               <!-- Question Card -->
               <article class="q-card" id="q-card">
-                <div class="q-meta">
+                <div class="q-meta" id="q-meta">
                   <span class="tag source" id="q-source"></span>
                   <span class="tag chapter" id="q-chapter"></span>
+                  <span class="tag adapted hidden" id="q-adapted-tag"></span>
                   <span class="tag wrong-cnt hidden" id="q-wrong-cnt"></span>
                   <button class="btn-xs ghost hidden" id="btn-redo-q" title="重新作答本题">🔄 重做本题</button>
                 </div>
+
+                <div class="ai-adapted-banner hidden" id="q-adapted-banner"></div>
 
                 <div class="q-stem" id="q-stem"></div>
 
                 <div class="q-images hidden" id="q-images"></div>
 
                 <div class="q-options" id="q-options"></div>
+
+                <!-- Composite Big-Question Body (Mock Exam ONLY) -->
+                <div class="q-group-body hidden" id="q-group-body"></div>
 
                 <!-- Feedback & Explanation -->
                 <div class="q-explain hidden" id="q-explain">
@@ -574,8 +580,8 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./qrcode.js?v=15"></script>
-  <script src="./questions.js?v=15"></script>
-  <script src="./app.js?v=15"></script>
+  <script src="./qrcode.js?v=16"></script>
+  <script src="./questions.js?v=16"></script>
+  <script src="./app.js?v=16"></script>
 </body>
 </html>

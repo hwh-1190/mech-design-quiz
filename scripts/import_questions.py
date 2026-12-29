@@ -122,6 +122,9 @@ def validate_question(q, idx_label):
     if not source:
         errors.append(f"{idx_label}: source 来源名称不能为空")
 
+    if q.get("groupId") and not str(q.get("groupTopic") or "").strip():
+        errors.append(f"{idx_label}: 设置了 groupId={q.get('groupId')!r} 但缺少 groupTopic")
+
     for im in q.get("images") or []:
         if not str(im).startswith(("data:", "http://", "https://")):
             if not (IMG_DIR / im).exists():
@@ -148,7 +151,9 @@ def verify_all(qs):
 
     unique_cnt = sum(1 for q in qs if not q.get("dupOf"))
     img_cnt = sum(1 for q in qs if q.get("images"))
-    print(f"✅ 题库校验通过：共 {len(qs)} 题（去重后 {unique_cnt} 题，配图题 {img_cnt} 题，0 处错误）")
+    adapted_cnt = sum(1 for q in qs if q.get("adaptedFrom"))
+    group_cnt = len({q["groupId"] for q in qs if q.get("groupId")})
+    print(f"✅ 题库校验通过：共 {len(qs)} 题（去重后 {unique_cnt} 题，配图题 {img_cnt} 题，AI改编题 {adapted_cnt} 题，综合大题组 {group_cnt} 组，0 处错误）")
 
     # Optional Node.js syntax check for web/*.js
     try:
@@ -279,6 +284,9 @@ def import_new_file(json_path, prefix, prepend=False):
         }
         if q.get("images"):
             item["images"] = list(q["images"])
+        for opt_k in ("adaptedFrom", "groupId", "groupTopic", "groupDedupKey", "groupBg", "subStem"):
+            if q.get(opt_k):
+                item[opt_k] = str(q[opt_k]).strip()
         errs = validate_question(item, f"新题#{idx}({qid})")
         errors.extend(errs)
         new_items.append(item)
