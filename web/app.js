@@ -8,7 +8,7 @@
   const SYNC_CFG_KEY = 'mech_quiz_sync_cfg_v1';
   const LAST_SESSION_KEY = 'mech_quiz_last_session_v1';
   const GITHUB_REPO = 'hwh-1190/mech-design-quiz';
-  const ASSET_VERSION = 'v17';
+  const ASSET_VERSION = 'v18';
 
   const CHAPTERS = [
     '总论与疲劳强度',
@@ -687,7 +687,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
     },
 
     // ---------------- Quiz Engine ----------------
-    startQuiz({ title, mode = 'practice', ids, startIndex = 0, examItems = null }) {
+    startQuiz({ title, mode = 'practice', ids, startIndex = 0, examItems = null, freshRedo = false, redoingMap = null }) {
       const validIds = (ids || []).filter((id) => this.qById.has(id));
       if (!validIds.length) {
         this.toast('没有可练习的题目');
@@ -709,6 +709,19 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         }
       }
 
+      const redoing = {};
+      if (mode === 'practice') {
+        if (redoingMap && typeof redoingMap === 'object') {
+          for (const id of validIds) {
+            if (redoingMap[id]) redoing[id] = true;
+          }
+        } else if (freshRedo) {
+          for (const id of validIds) {
+            redoing[id] = true;
+          }
+        }
+      }
+
       const maxIdx = mode === 'exam' ? finalExamItems.length - 1 : validIds.length - 1;
       this.session = {
         title,
@@ -718,14 +731,22 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         activeGroupSubIdx: 0,
         index: Math.max(0, Math.min(startIndex, maxIdx)),
         examChoices: {},
-        redoing: {},
+        redoing,
+        freshRedo: !!(freshRedo || (redoingMap && Object.keys(redoing).length)),
         examSubmitted: false,
         timerHandle: null,
         startTime: Date.now(),
       };
       if (mode !== 'exam') {
         try {
-          localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ title, mode, ids: validIds, index: this.session.index }));
+          localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({
+            title,
+            mode,
+            ids: validIds,
+            index: this.session.index,
+            freshRedo: this.session.freshRedo,
+            redoing: this.session.redoing,
+          }));
         } catch (e) {}
       }
 
@@ -744,7 +765,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
 
       const bigCnt = mode === 'exam' ? finalExamItems.filter((it) => it.type === 'group').length : 0;
       const badgeMap = {
-        practice: '刷题模式',
+        practice: this.session.freshRedo ? '错题重练' : '刷题模式',
         recite: '背题模式',
         exam: bigCnt ? `模拟考试 · ${bigCnt}道大题` : '模拟考试',
       };
@@ -1021,9 +1042,12 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         if (adaptedBanner) adaptedBanner.classList.add('hidden');
       }
 
+      const isRecite = this.session.mode === 'recite';
+      const isRedoing = !!this.session.redoing[q.id];
+
       const wb = this.state.wrongBook[q.id];
       const wrongBadge = document.getElementById('q-wrong-cnt');
-      if (wb && wb.active && wb.count > 0) {
+      if (wb && wb.active && wb.count > 0 && !isRedoing) {
         wrongBadge.textContent = `已错 ${wb.count} 次`;
         wrongBadge.classList.remove('hidden');
       } else {
@@ -1047,8 +1071,6 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       }
 
       // Determine user choice & reveal state — unified with synced this.state.answered!
-      const isRecite = this.session.mode === 'recite';
-      const isRedoing = !!this.session.redoing[q.id];
       let userChoice = null;
       if (isExam) {
         userChoice = this.session.examChoices[q.id] || null;
@@ -1139,6 +1161,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
           const last = JSON.parse(localStorage.getItem(LAST_SESSION_KEY) || '{}');
           if (last.ids) {
             last.index = idx;
+            last.redoing = this.session.redoing;
             localStorage.setItem(LAST_SESSION_KEY, JSON.stringify(last));
           }
         } catch (e) {}
@@ -1361,7 +1384,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
           let cls = 'sheet-cell';
           if (i === this.session.index) cls += ' cur';
           if (this.isFav(id)) cls += ' fav';
-          const ansRec = this.state.answered[id];
+          const ansRec = !this.session.redoing[id] ? this.state.answered[id] : null;
           if (ansRec && ansRec.choice) {
             cls += ansRec.correct ? ' ok' : ' err';
           }
@@ -2274,9 +2297,16 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         try {
           const last = JSON.parse(localStorage.getItem(LAST_SESSION_KEY) || 'null');
           if (last && last.ids && last.ids.length) {
-            const firstTodo = last.ids.findIndex((id) => !this.state.answered[id]?.choice);
+            const firstTodo = last.ids.findIndex((id) => (last.redoing && last.redoing[id]) || !this.state.answered[id]?.choice);
             const idx = firstTodo >= 0 ? firstTodo : (last.index || 0);
-            this.startQuiz({ title: last.title, mode: last.mode || 'practice', ids: last.ids, startIndex: idx });
+            this.startQuiz({
+              title: last.title,
+              mode: last.mode || 'practice',
+              ids: last.ids,
+              startIndex: idx,
+              freshRedo: !!last.freshRedo,
+              redoingMap: last.redoing || null,
+            });
             return;
           }
         } catch (e) {}
@@ -2341,6 +2371,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         if (!q) return;
         this.session.redoing[q.id] = true;
         this.renderQuestion();
+        this.renderSheet();
       });
       document.getElementById('btn-fav-toggle').addEventListener('click', () => {
         const q = this.currentQuestion();
@@ -2379,7 +2410,7 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
       document.getElementById('chk-recite-mode').addEventListener('change', (e) => {
         if (this.session.mode === 'exam') return;
         this.session.mode = e.target.checked ? 'recite' : 'practice';
-        document.getElementById('quiz-mode-badge').textContent = e.target.checked ? '背题模式' : '刷题模式';
+        document.getElementById('quiz-mode-badge').textContent = e.target.checked ? '背题模式' : (this.session.freshRedo ? '错题重练' : '刷题模式');
         this.renderQuestion();
       });
       document.getElementById('btn-submit-exam').addEventListener('click', () => {
@@ -2478,10 +2509,10 @@ Step 5 [提交上线]: 执行 \`git status\` 检查无多余临时文件后，\`
         this.saveState(false);
       });
       document.getElementById('btn-practice-wrong').addEventListener('click', () => {
-        this.startQuiz({ title: '错题本专练', mode: 'practice', ids: this.getFilteredWrongIds() });
+        this.startQuiz({ title: '错题本专练', mode: 'practice', ids: this.getFilteredWrongIds(), freshRedo: true });
       });
       document.getElementById('btn-practice-wrong-rand').addEventListener('click', () => {
-        this.startQuiz({ title: '错题随机重练', mode: 'practice', ids: this.shuffle(this.getFilteredWrongIds()) });
+        this.startQuiz({ title: '错题随机重练', mode: 'practice', ids: this.shuffle(this.getFilteredWrongIds()), freshRedo: true });
       });
 
       document.getElementById('fav-filter-chapter').addEventListener('change', () => this.renderFavList());
